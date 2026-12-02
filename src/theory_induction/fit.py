@@ -1,14 +1,16 @@
 """Fitting and R^2 protocols (paper Appendix A.3 and section 5.1).
 
-A prediction is ``intercept + sum_j coef_j * f_j(x; inner constants)``. Outer coefficients (intercept, coefs) have a
-closed form (OLS); inner constants (thresholds, windows, decay rates, ...) are found numerically by variable
-projection: for given inner constants the outer coefficients are profiled out by OLS and the SSE is minimized.
+A prediction is ``intercept + sum_j coef_j * f_j(x; inner constants)`` (+ fixed controls, see below). Outer
+coefficients have a closed form (OLS); inner constants (thresholds, windows, decay rates, ...) are found
+numerically by variable projection: for given inner constants the outer coefficients are profiled out by OLS and
+the SSE is minimized.
 
 * Search R^2 (A.3): inner constants fit once on folds 1-4; outer coefficients by rotating CV within folds 1-4.
 * Evaluation R^2 (5.1): everything fit on folds 1-4, R^2 on fold 5.
+* Later rounds (4.7): theories already found enter as fixed `controls`, so candidates are ranked by marginal R^2.
 
-Non-finite predictions are zero-filled; rows with a non-finite target are dropped. R^2 = 1 - SSE/SST around the
-mean of the scored sample.
+Unusable predictions (non-finite or |value| >= HUGE) are zero-filled; rows with a non-finite target are dropped.
+R^2 = 1 - SSE/SST around the mean of the scored sample.
 """
 from __future__ import annotations
 
@@ -19,12 +21,14 @@ from typing import Literal
 import numpy as np
 from scipy.optimize import minimize
 
-from .expr import Call, Expr, Fam, Memo, Node, Param, _walk, make_expr
-from .expr import evaluate as _evaluate
+from .expr import AGG_TABLE, Call, Expr, Memo, Node, Param, _walk, evaluate, evaluate_node
 from .frame import Frame
 
 Mode = Literal["search", "final"]
-DECAY_BOUND = 1.0
+SEARCH_FOLDS = (1, 2, 3, 4)
+SCORE_FOLD = 5
+DECAY_BOUND = 1.0  # fitted decay rates are kept in [-1, 1] (docs/replication/decisions.md)
+HUGE = 1e100  # predictions beyond this are treated as unusable
 SEARCH_WINDOWS = (2, 3, 4, 6, 8, 12)
 
 
@@ -50,15 +54,25 @@ def r2(y, yhat) -> float:
     return float(1.0 - np.sum((y - p) ** 2) / sst)
 
 
+def usable(v: np.ndarray, fill: float = 0.0) -> np.ndarray:
+    """`v` with non-finite and absurdly large (>= HUGE) entries replaced by `fill`."""
+    v = np.asarray(v, dtype=float)
+    return np.where(np.isfinite(v) & (np.abs(v) < HUGE), v, fill)
+
+
 # ---------------------------------------------------------------- params
 
 
 @dataclass(frozen=True)
 class ParamInfo:
-    name: str
     kind: str  # window | decay | threshold | softness | deadwidth | linear
-    ref: Node | None = None
-    m: int = 0
+    ref: Node | None = None  # sub-expression whose values set the grid's scale
+    m: int = 0  # family size, for windows
+
+
+# (function, argument position) -> kind of the Param found there; the first occurrence of a param wins.
+_SLOT_KIND = {("gate", 1): "threshold", ("sgate", 1): "threshold", ("sgate", 2): "softness", ("dead", 1): "deadwidth"}
+INIT = {"window": 3.0, "decay": 0.25, "linear": 1.0}
 
 
 def param_info(expr: Expr, vocab) -> dict[str, ParamInfo]:
@@ -67,35 +81,27 @@ def param_info(expr: Expr, vocab) -> dict[str, ParamInfo]:
         if not isinstance(nd, Call):
             continue
         a = nd.args
-        if nd.fn.startswith("agg_") and isinstance(a[1], Param) and a[1].name not in info:
-            assert isinstance(a[0], Fam)
-            if nd.fn == "agg_decay":
-                info[a[1].name] = ParamInfo(a[1].name, "decay")
-            else:
-                info[a[1].name] = ParamInfo(a[1].name, "window", m=len(vocab.families[a[0].name].members))
-        elif nd.fn == "gate" and isinstance(a[1], Param) and a[1].name not in info:
-            info[a[1].name] = ParamInfo(a[1].name, "threshold", ref=a[0])
-        elif nd.fn == "sgate":
-            if isinstance(a[1], Param) and a[1].name not in info:
-                info[a[1].name] = ParamInfo(a[1].name, "threshold", ref=a[0])
-            if isinstance(a[2], Param) and a[2].name not in info:
-                info[a[2].name] = ParamInfo(a[2].name, "softness", ref=a[0])
-        elif nd.fn == "dead" and isinstance(a[1], Param) and a[1].name not in info:
-            info[a[1].name] = ParamInfo(a[1].name, "deadwidth", ref=a[0])
-    for p in expr.params:
-        info.setdefault(p, ParamInfo(p, "linear"))
-    return {p: info[p] for p in expr.params}
+        if nd.fn in AGG_TABLE:
+            if isinstance(a[1], Param):
+                window = AGG_TABLE[nd.fn][1] == "k"
+                info.setdefault(a[1].name, ParamInfo("window", m=len(vocab.families[a[0].name].members))
+                                if window else ParamInfo("decay"))
+            continue
+        for i, arg in enumerate(a):
+            kind = _SLOT_KIND.get((nd.fn, i))
+            if kind and isinstance(arg, Param):
+                info.setdefault(arg.name, ParamInfo(kind, ref=a[0]))
+    return {p: info.get(p, ParamInfo("linear")) for p in expr.params}
 
 
-INIT = {"window": 3.0, "decay": 0.25, "linear": 1.0}
+def _quantile_grid(x: np.ndarray | None, qs) -> np.ndarray:
+    x = np.asarray(x if x is not None else [], dtype=float)
+    x = x[np.isfinite(x)]
+    return np.unique(np.quantile(x, qs)) if x.size else np.array([0.0])
 
 
 def threshold_grid(x: np.ndarray, n: int = 9) -> np.ndarray:
-    x = np.asarray(x, dtype=float)
-    x = x[np.isfinite(x)]
-    if x.size == 0:
-        return np.array([0.0])
-    return np.unique(np.quantile(x, np.linspace(0.05, 0.95, n)))
+    return _quantile_grid(x, np.linspace(0.05, 0.95, n))
 
 
 def _grid(info: ParamInfo, ref_vals: np.ndarray | None, mode: Mode) -> np.ndarray:
@@ -110,9 +116,14 @@ def _grid(info: ParamInfo, ref_vals: np.ndarray | None, mode: Mode) -> np.ndarra
         sd = float(np.nanstd(ref_vals)) if ref_vals is not None and np.isfinite(ref_vals).any() else 1.0
         return np.array([0.05, 0.2, 0.5]) * (sd if sd > 0 else 1.0)
     if info.kind == "deadwidth":
-        v = np.abs(ref_vals[np.isfinite(ref_vals)]) if ref_vals is not None else np.array([])
-        return np.unique(np.quantile(v, [0.1, 0.25, 0.5, 0.75])) if v.size else np.array([0.0])
+        return _quantile_grid(None if ref_vals is None else np.abs(ref_vals), [0.1, 0.25, 0.5, 0.75])
     return np.array([1.0, 0.5, 0.0, -0.5, 2.0])
+
+
+def _project(params: dict[str, float], infos: dict[str, ParamInfo]) -> dict[str, float]:
+    """Apply each kind's bounds to a trial parameter dict (decay rates into [-DECAY_BOUND, DECAY_BOUND])."""
+    return {k: float(np.clip(v, -DECAY_BOUND, DECAY_BOUND)) if infos[k].kind == "decay" else float(v)
+            for k, v in params.items()}
 
 
 # ------------------------------------------------------- design and OLS
@@ -125,16 +136,19 @@ def _expr_params(exprs: Sequence[Expr]) -> list[dict[str, str]]:
     return [{p: f"e{i}:{p}" for p in e.params} for i, e in enumerate(exprs)]
 
 
+def joint_params(per_expr: Sequence[dict[str, float]]) -> dict[str, float]:
+    """Combine one parameter dict per expression into the joint dict that fit_inner/eval_r2 use."""
+    if len(per_expr) == 1:
+        return dict(per_expr[0])
+    return {f"e{i}:{k}": v for i, p in enumerate(per_expr) for k, v in p.items()}
+
+
 def _local(params: dict[str, float], keymap: dict[str, str]) -> dict[str, float]:
     return {p: params[k] for p, k in keymap.items()}
 
 
-HUGE = 1e100  # predictions beyond this are treated as non-finite (zero-filled)
-
-
 def _column(expr: Expr, frame: Frame, local: dict[str, float], memo: Memo | None = None) -> np.ndarray:
-    v = _evaluate(expr, frame, local, memo)
-    return np.where(np.isfinite(v) & (np.abs(v) < HUGE), v, 0.0)
+    return usable(evaluate(expr, frame, local, memo))
 
 
 def design(exprs: Sequence[Expr], frame: Frame, params: dict[str, float],
@@ -150,25 +164,63 @@ def _controls(controls: np.ndarray | None, rows: np.ndarray) -> np.ndarray:
     """Fixed control regressors (e.g. earlier rounds' theories) on `rows`, zero-filled."""
     if controls is None:
         return np.zeros((len(rows), 0))
-    C = np.asarray(controls, dtype=float).reshape(len(controls), -1)[rows]
-    return np.where(np.isfinite(C), C, 0.0)
+    return usable(np.asarray(controls, dtype=float).reshape(len(controls), -1)[rows])
+
+
+def _keep(X: np.ndarray) -> np.ndarray:
+    return np.flatnonzero(X.std(axis=0) > 1e-12)
 
 
 def _ols(X: np.ndarray, y: np.ndarray) -> tuple[float, np.ndarray]:
     coefs = np.zeros(X.shape[1])
-    keep = np.flatnonzero(X.std(axis=0) > 1e-12) if len(y) else np.array([], dtype=int)
+    if not len(y):
+        return 0.0, coefs
+    keep = _keep(X)
     if keep.size == 0:
-        return float(y.mean()) if len(y) else 0.0, coefs
+        return float(y.mean()), coefs
     Z = np.column_stack([np.ones(len(y)), X[:, keep]])
     beta, *_ = np.linalg.lstsq(Z, y, rcond=None)
     coefs[keep] = beta[1:]
     return float(beta[0]), coefs
 
 
-def _sse(X: np.ndarray, y: np.ndarray) -> float:
-    ic, co = _ols(X, y)
-    resid = y - ic - X @ co
-    return float(resid @ resid)
+class _Projector:
+    """SSE of regressing y on [1, controls, X] for many candidate X, via Frisch-Waugh.
+
+    The intercept and the fixed controls are factored out once (QR); each call only residualizes X's columns.
+    Both the target and the candidates are residualized, so the SSE equals the joint regression's.
+    """
+
+    def __init__(self, y: np.ndarray, C: np.ndarray):
+        Z = np.column_stack([np.ones(len(y)), C[:, _keep(C)]])
+        self.Q, _ = np.linalg.qr(Z)
+        self.yr = self._resid(y)
+        self.syy = float(self.yr @ self.yr)
+
+    def _resid(self, v: np.ndarray) -> np.ndarray:
+        return v - self.Q @ (self.Q.T @ v)
+
+    def sse(self, X: np.ndarray) -> float:
+        keep = _keep(X)
+        if keep.size == 0:
+            return self.syy
+        Xr = self._resid(X[:, keep])
+        if Xr.shape[1] == 1:
+            xr = Xr[:, 0]
+            sxx = float(xr @ xr)
+            if sxx <= 1e-12 * float(X[:, keep[0]] @ X[:, keep[0]]):  # collinear with intercept/controls
+                return self.syy
+            return self.syy - float(xr @ self.yr) ** 2 / sxx
+        beta, *_ = np.linalg.lstsq(Xr, self.yr, rcond=None)
+        r = self.yr - Xr @ beta
+        return float(r @ r)
+
+
+def _subset(frame: Frame, rows: np.ndarray) -> Frame:
+    """frame.take(rows), skipping the copy when rows is every row in order."""
+    if len(rows) == frame.n and np.array_equal(rows, np.arange(frame.n)):
+        return frame
+    return frame.take(rows)
 
 
 # ------------------------------------------------------------- fitting
@@ -181,16 +233,14 @@ def fit_inner(exprs: Sequence[Expr], frame: Frame, y: np.ndarray, rows: np.ndarr
 
     `controls` (n x q, aligned with `frame`) enter the regression with free coefficients but no inner constants,
     so the SSE being minimized is that of the joint model: ranking by it ranks by marginal R^2 over the controls.
+    `extras["X"]` holds the fitted design on the rows used (finite target), for reuse by cv_r2.
     """
     rows = np.asarray(rows)
     rows = rows[np.isfinite(y[rows])]
-    sub = frame.take(rows)
+    sub = _subset(frame, rows)
     ys = np.asarray(y[rows], dtype=float)
     C = _controls(controls, rows)
-
-    def sse(Xe: np.ndarray) -> float:
-        return _sse(np.hstack([Xe, C]), ys)
-
+    proj = _Projector(ys, C)
     maps = _expr_params(exprs)
     infos: dict[str, ParamInfo] = {}
     owner: dict[str, int] = {}
@@ -201,25 +251,24 @@ def fit_inner(exprs: Sequence[Expr], frame: Frame, y: np.ndarray, rows: np.ndarr
     cur = {k: INIT.get(inf.kind, 0.0) for k, inf in infos.items()}
     if init:
         cur.update({k: v for k, v in init.items() if k in cur})
+    cur = _project(cur, infos)
     memos = [Memo(sub) for _ in exprs]
     X = design(exprs, sub, cur, memos)
-    best = sse(X)
+    best = proj.sse(X)
 
     def ref_values(key: str) -> np.ndarray | None:
         inf = infos[key]
         if inf.ref is None:
             return None
         i = owner[key]
-        v = _evaluate(make_expr(inf.ref), sub, _local(cur, maps[i]))
-        return np.where(np.isfinite(v) & (np.abs(v) < HUGE), v, np.nan)
+        return usable(evaluate_node(inf.ref, sub, _local(cur, maps[i]), memos[i]), fill=np.nan)
 
-    def with_param(key: str, val: float) -> np.ndarray:
+    def with_param(key: str, val: float) -> tuple[np.ndarray, float]:
         i = owner[key]
-        trial = dict(cur)
-        trial[key] = val
+        trial = _project({**cur, key: val}, infos)
         Xt = X.copy()
         Xt[:, i] = _column(exprs[i], sub, _local(trial, maps[i]), memos[i])
-        return Xt
+        return Xt, trial[key]
 
     keys = list(infos)
     for sweep in range(2):
@@ -229,21 +278,16 @@ def fit_inner(exprs: Sequence[Expr], frame: Frame, y: np.ndarray, rows: np.ndarr
                 c0 = cur[key]
                 grid = np.unique(np.r_[grid, c0 * np.array([0.7, 0.85, 1.15, 1.3]), c0 + np.array([-0.05, 0.05])])
             for val in grid:
-                Xt = with_param(key, float(val))
-                s = sse(Xt)
+                Xt, val = with_param(key, float(val))
+                s = proj.sse(Xt)
                 if s < best - 1e-15:
                     best, X = s, Xt
-                    cur[key] = float(val)
+                    cur[key] = val
 
     cont = [k for k in keys if infos[k].kind != "window"]
     if cont:
         def obj(v: np.ndarray) -> float:
-            trial = dict(cur)
-            trial.update(zip(cont, v))
-            for k in cont:
-                if infos[k].kind == "decay":
-                    trial[k] = float(np.clip(trial[k], -DECAY_BOUND, DECAY_BOUND))
-            return sse(design(exprs, sub, trial, memos))
+            return proj.sse(design(exprs, sub, _project({**cur, **dict(zip(cont, v))}, infos), memos))
 
         rng = np.random.default_rng(seed)
         starts = [np.array([cur[k] for k in cont])]
@@ -255,17 +299,14 @@ def fit_inner(exprs: Sequence[Expr], frame: Frame, y: np.ndarray, rows: np.ndarr
                            options={"maxiter": maxiter, "xatol": 1e-5, "fatol": 1e-14})
             if res.fun < best - 1e-15:
                 best = float(res.fun)
-                cur.update(zip(cont, (float(v) for v in res.x)))
-        for k in cont:
-            if infos[k].kind == "decay":
-                cur[k] = float(np.clip(cur[k], -DECAY_BOUND, DECAY_BOUND))
+                cur.update(_project(dict(zip(cont, (float(v) for v in res.x))), infos))
         X = design(exprs, sub, cur, memos)
     for k in keys:
         if infos[k].kind == "window":
             cur[k] = float(round(cur[k]))
     XC = np.hstack([X, C])
     ic, co = _ols(XC, ys)
-    return FitResult(cur, ic, co[: X.shape[1]], r2(ys, ic + XC @ co), extras={"control_coefs": co[X.shape[1]:]})
+    return FitResult(cur, ic, co[: X.shape[1]], r2(ys, ic + XC @ co), extras={"X": X})
 
 
 def predict(exprs: Sequence[Expr], frame: Frame, res: FitResult) -> np.ndarray:
@@ -273,12 +314,17 @@ def predict(exprs: Sequence[Expr], frame: Frame, res: FitResult) -> np.ndarray:
 
 
 def cv_r2(exprs: Sequence[Expr], frame: Frame, y: np.ndarray, folds: np.ndarray, params: dict[str, float],
-          fit_folds: Sequence[int] = (1, 2, 3, 4), controls: np.ndarray | None = None) -> float:
+          fit_folds: Sequence[int] = SEARCH_FOLDS, controls: np.ndarray | None = None,
+          X: np.ndarray | None = None) -> float:
     """Rotating-fold CV R^2: inner constants fixed, outer coefficients (and control coefficients) refit on the
     other fit folds. With `controls`, this is the joint model's R^2; subtract the controls-only value for the
-    marginal R^2 the paper's later rounds maximize."""
+    marginal R^2 the paper's later rounds maximize. `X` may pass the already-evaluated design on those rows."""
     rows = np.flatnonzero(np.isin(folds, fit_folds) & np.isfinite(y))
-    X = np.hstack([design(exprs, frame.take(rows), params), _controls(controls, rows)])
+    if X is None:
+        X = design(exprs, _subset(frame, rows), params)
+    elif len(X) != len(rows):
+        raise ValueError(f"precomputed design has {len(X)} rows, expected {len(rows)}")
+    X = np.hstack([X, _controls(controls, rows)])
     ys, fs = y[rows], folds[rows]
     pred = np.empty(len(rows))
     for f in fit_folds:
@@ -290,14 +336,19 @@ def cv_r2(exprs: Sequence[Expr], frame: Frame, y: np.ndarray, folds: np.ndarray,
 
 
 def eval_r2(exprs: Sequence[Expr], frame: Frame, y: np.ndarray, folds: np.ndarray,
-            train: Sequence[int] = (1, 2, 3, 4), test: int = 5, seed: int = 0, mode: Mode = "final",
+            train: Sequence[int] = SEARCH_FOLDS, test: int = SCORE_FOLD, seed: int = 0, mode: Mode = "final",
             params: dict[str, float] | None = None, init: dict[str, float] | None = None) -> FitResult:
-    """Fit inner constants and outer coefficients on `train` folds; R^2 on the `test` fold."""
+    """Fit inner constants and outer coefficients on `train` folds; R^2 on the `test` fold.
+
+    Pass `params` to score fixed inner constants (e.g. the paper's published ones) without refitting them.
+    """
     tr = np.flatnonzero(np.isin(folds, train) & np.isfinite(y))
     te = np.flatnonzero((folds == test) & np.isfinite(y))
     if params is None:
-        params = fit_inner(exprs, frame, y, tr, mode=mode, seed=seed, init=init).params
-    ic, co = _ols(design(exprs, frame.take(tr), params), y[tr])
+        fit = fit_inner(exprs, frame, y, tr, mode=mode, seed=seed, init=init)
+        params, ic, co = fit.params, fit.intercept, fit.coefs
+    else:
+        ic, co = _ols(design(exprs, frame.take(tr), params), y[tr])
     pred = ic + design(exprs, frame.take(te), params) @ co
     return FitResult(dict(params), ic, co, r2(y[te], pred), extras={"test_rows": te, "test_pred": pred})
 
@@ -313,12 +364,3 @@ def firm_bootstrap(stat_fn: Callable[[np.ndarray], float], firms: np.ndarray, n_
              for _ in range(n_draws)]
     lo, hi = np.percentile(stats, [2.5, 97.5])
     return float(lo), float(hi)
-
-
-def residualize(y: np.ndarray, preds: Sequence[np.ndarray], rows: np.ndarray) -> np.ndarray:
-    """y minus its OLS projection on [1, preds], fit on `rows` (Frisch-Waugh residual for the next round)."""
-    X = np.column_stack([np.where(np.isfinite(p), p, 0.0) for p in preds]) if preds else np.zeros((len(y), 0))
-    rows = np.asarray(rows)
-    rows = rows[np.isfinite(y[rows])]
-    ic, co = _ols(X[rows], y[rows])
-    return y - ic - X @ co

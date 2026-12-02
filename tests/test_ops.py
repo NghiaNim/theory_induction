@@ -113,3 +113,19 @@ def test_two_point_aggregates_need_two_finite_members():
         assert fn(one, 3)[0] == 5.0
     assert ops.agg_decay(one, 0.3)[0] == 5.0
     assert np.isnan(ops.agg_mean(np.array([[nan, nan]]), 2)[0])
+
+
+def test_aggregates_treat_inf_as_missing():
+    row = np.array([[np.inf, 1.0, 2.0]])
+    assert ops.agg_mean(row, 3)[0] == pytest.approx(1.5)
+    assert ops.agg_std(row, 3)[0] == pytest.approx(0.5)
+    assert ops.agg_decay(row, 1.0)[0] == pytest.approx(1.5)
+
+
+def test_decay_parts_match_direct():
+    F = np.array([[1.0, np.nan, 4.0], [np.nan, np.nan, np.nan]])
+    ok = np.isfinite(F)
+    direct = ops.agg_decay(F, -0.4)
+    parts = ops.agg_decay_parts(np.where(ok, F, 0.0), ok.astype(float), ok.any(axis=1), -0.4)
+    np.testing.assert_array_equal(np.isnan(direct), np.isnan(parts))
+    np.testing.assert_allclose(direct[0], parts[0])

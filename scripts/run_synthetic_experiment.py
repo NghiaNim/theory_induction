@@ -7,31 +7,33 @@ from __future__ import annotations
 
 import argparse
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from theory_induction.experiment import ExperimentConfig, run_experiment
-from theory_induction.search import GAConfig
 
 
 def main(argv: list[str] | None = None) -> dict:
+    d = ExperimentConfig()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--firms", type=int, default=2000)
-    ap.add_argument("--quarters", type=int, default=40)
-    ap.add_argument("--rounds", type=int, default=2)
-    ap.add_argument("--generations", type=int, default=30)
-    ap.add_argument("--pop", type=int, default=60)
-    ap.add_argument("--ret-beta", type=float, default=0.52)
-    ap.add_argument("--vocab", choices=["restricted", "full"], default="restricted")
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--restarts", type=int, default=1)
+    ap.add_argument("--firms", type=int, default=d.n_firms)
+    ap.add_argument("--quarters", type=int, default=d.n_quarters)
+    ap.add_argument("--rounds", type=int, default=d.rounds)
+    ap.add_argument("--generations", type=int, default=d.ga.n_generations)
+    ap.add_argument("--pop", type=int, default=d.ga.pop_size)
+    ap.add_argument("--ret-beta", type=float, default=d.ret_beta)
+    ap.add_argument("--vocab", choices=["restricted", "full"], default=d.vocab)
+    ap.add_argument("--seed", type=int, default=d.seed)
+    ap.add_argument("--restarts", type=int, default=d.restarts)
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
 
-    ga = GAConfig(pop_size=args.pop, n_generations=args.generations, elite=max(4, args.pop // 3),
-                  n_immigrants=max(2, args.pop // 8), row_subsample=8000, seed=args.seed)
-    cfg = ExperimentConfig(n_firms=args.firms, n_quarters=args.quarters, ret_beta=args.ret_beta,
-                           rounds=args.rounds, seed=args.seed, vocab=args.vocab, restarts=args.restarts, ga=ga)
+    ga = d.ga if args.pop == d.ga.pop_size else replace(
+        d.ga, pop_size=args.pop, elite=max(4, args.pop // 3), n_immigrants=max(2, args.pop // 8))
+    ga = replace(ga, n_generations=args.generations)
+    cfg = replace(d, n_firms=args.firms, n_quarters=args.quarters, ret_beta=args.ret_beta, rounds=args.rounds,
+                  seed=args.seed, vocab=args.vocab, restarts=args.restarts, ga=ga)
     out = args.out or Path("results/synthetic") / datetime.now().strftime("%Y%m%d-%H%M%S")
     t0 = time.time()
     report = run_experiment(cfg, out)

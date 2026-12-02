@@ -1,30 +1,17 @@
 import numpy as np
 import pytest
 
-from theory_induction.fit import r2
+from theory_induction.experiment import RESTRICTED_COLUMNS, RESTRICTED_FAMILIES
+from theory_induction.fit import SEARCH_FOLDS, r2
 from theory_induction.frame import Frame
 from theory_induction.gate import UnitsGate
 from dataclasses import replace
 
-from theory_induction.search import GAConfig, crossover, mutate, run_search, run_search_restarts
+from theory_induction.search import KEEP, GAConfig, crossover, mutate, run_search, run_search_restarts
 from theory_induction.spines import MAX_UNARY, SPINES, AggFill, Genome, random_genome
 from theory_induction.synth import PlantedSpec, make_synthetic_panel
 
-COLUMNS = [
-    "theory_sticky_q_b0qtr", "theory_sticky_q_b1qtr", "theory_fire_q_b0qtr", "theory_adaptive_q_b0qtr",
-    "theory_diagnostic_q_b0qtr", "theory_constant_gain_q_b0qtr", "fe_q_b1qtr", "fe_q_b2qtr", "fe_q_b3qtr",
-    "Fq1_b1qtr", "Fq2_b1qtr", "Fq3_b1qtr", "Fq2_b2qtr", "yhat_q_h1_b0qtr", "yhat_q_h2_b0qtr",
-    "yhat_q_h1_b1qtr", "EPS_quarter_b0qtr", "EPS_quarter_b1qtr", "EPS_quarter_b4qtr", "F_aq_q1_b3mo",
-    "F_aq_q2_b0mo", "drev_aq_q2_b0mo", "drev_aq_q2_b1mo", "forecast_revision_q_b1qtr",
-    "forecast_revision_q_b2qtr", "ret_t_b1mo", "ret_t_b2mo", "ret_t_b3mo", "prc_t_b1mo", "prc_t_b4mo",
-    "numest_aq_q1_b0mo", "numup_aq_q1_b0mo", "numdown_aq_q1_b0mo", "stdev_aq_q1_b0mo", "range_aq_q1_b0mo",
-    "meanmed_aq_q1_b0mo", "stdev_aq_q2_b0mo", "numest_aq_q2_b0mo", "EPS_annual_b0yr", "fe_y_b1yr",
-]
-FAMILIES = [
-    "WALK__theory_sticky_q", "WALK__theory_fire_q", "WALK__fe_q", "WALK__ret_t", "WALK__prc_t",
-    "WALK__forecast_revision_q", "WALK__drev_aq_q2", "WALK__EPS_quarter", "WALK__stdev_aq_q1",
-    "WALK__numest_aq_q1",
-]
+COLUMNS, FAMILIES = RESTRICTED_COLUMNS, RESTRICTED_FAMILIES
 
 
 @pytest.fixture(scope="module")
@@ -107,7 +94,7 @@ def test_search_is_deterministic_and_monotone(planted, vocab):
     b = run_search(*args, columns=COLUMNS, families=FAMILIES)
     assert a.best.expr == b.best.expr and a.best.r2_cv == b.best.r2_cv
     assert all(x <= y + 1e-12 for x, y in zip(a.history, a.history[1:]))
-    assert all(c.p_bind >= 0.5 for c in a.frontier)
+    assert all(c.p_bind >= KEEP for c in a.frontier)
 
 
 TINY_COLUMNS = ["theory_sticky_q_b0qtr", "fe_q_b1qtr", "fe_q_b2qtr", "Fq2_b1qtr", "yhat_q_h1_b0qtr",
@@ -115,10 +102,14 @@ TINY_COLUMNS = ["theory_sticky_q_b0qtr", "fe_q_b1qtr", "fe_q_b2qtr", "Fq2_b1qtr"
 TINY_FAMILIES = ["WALK__theory_sticky_q", "WALK__fe_q", "WALK__ret_t", "WALK__prc_t"]
 
 
+def ceiling(df):
+    """R^2 of the true planted signal against the black box on the search folds."""
+    rows = np.isin(df["fold"].to_numpy(), SEARCH_FOLDS)
+    return r2(df["mhat"].to_numpy()[rows], df["signal"].to_numpy()[rows])
+
+
 def assert_recovered(res, df):
-    rows = np.isin(df["fold"].to_numpy(), [1, 2, 3, 4])
-    ceiling = r2(df["mhat"].to_numpy()[rows], df["signal"].to_numpy()[rows])
-    assert res.best.r2_cv >= 0.95 * ceiling
+    assert res.best.r2_cv >= 0.95 * ceiling(df)
     fams = {f.family for f in res.best.genome.fills if isinstance(f, AggFill)}
     cols = {f for f in res.best.genome.fills if isinstance(f, str)}
     assert "WALK__theory_sticky_q" in fams, res.best.expr
@@ -133,9 +124,7 @@ def test_small_budget_search_finds_the_sticky_mechanism(planted, vocab):
     res = run_search(frame, df["mhat"].to_numpy(), df["fold"].to_numpy(), vocab, UnitsGate(),
                      small_config(pop_size=40, n_generations=15, elite=12, n_immigrants=6),
                      columns=TINY_COLUMNS, families=TINY_FAMILIES)
-    rows = np.isin(df["fold"].to_numpy(), [1, 2, 3, 4])
-    ceiling = r2(df["mhat"].to_numpy()[rows], df["signal"].to_numpy()[rows])
-    assert res.best.r2_cv >= 0.90 * ceiling
+    assert res.best.r2_cv >= 0.90 * ceiling(df)
     assert "theory_sticky_q" in res.best.expr
 
 

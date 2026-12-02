@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from .expr import Bin, Call, Col, Fam, Neg, Node, Num, Param
+from .expr import AGGS, Bin, Call, Col, Fam, Neg, Node, Num, Param
 from .spines import Genome, genome_to_expr
 from .vocab import Vocabulary
 
@@ -28,6 +28,21 @@ class UnitMismatch(Exception):
     pass
 
 
+def _combine(op: str, a, b):
+    """Unit of `a op b`; raises UnitMismatch when + or - mixes units (a wildcard matches anything)."""
+    if a is WILDCARD or b is WILDCARD:
+        return b if a is WILDCARD else a
+    if op in "+-":
+        if a != b:
+            raise UnitMismatch(f"{a} {op} {b}")
+        return a
+    if op == "/" and a == b:
+        return UNITLESS
+    if a == UNITLESS or b == UNITLESS:
+        return b if a == UNITLESS else a
+    return f"({a}{op}{b})"
+
+
 def _unit(node: Node, vocab: Vocabulary):
     if isinstance(node, (Num, Param)):
         return WILDCARD
@@ -38,20 +53,9 @@ def _unit(node: Node, vocab: Vocabulary):
     if isinstance(node, Neg):
         return _unit(node.arg, vocab)
     if isinstance(node, Bin):
-        a, b = _unit(node.left, vocab), _unit(node.right, vocab)
-        if node.op in "+-":
-            if a is not WILDCARD and b is not WILDCARD and a != b:
-                raise UnitMismatch(f"{a} {node.op} {b}")
-            return a if a is not WILDCARD else b
-        if a is WILDCARD or b is WILDCARD:
-            return a if a is not WILDCARD else b
-        if node.op == "/" and a == b:
-            return UNITLESS
-        if a == UNITLESS or b == UNITLESS:
-            return b if a == UNITLESS else a
-        return f"({a}{node.op}{b})"
+        return _combine(node.op, _unit(node.left, vocab), _unit(node.right, vocab))
     if isinstance(node, Call):
-        if node.fn.startswith("agg_"):
+        if node.fn in AGGS:
             return _unit(node.args[0], vocab)
         inner = [_unit(a, vocab) for a in node.args]  # checks nested arithmetic
         if node.fn == "exp" and inner[0] not in EXP_OK:
@@ -61,7 +65,7 @@ def _unit(node: Node, vocab: Vocabulary):
         if node.fn in ("gate", "sgate", "sign", "exp", "log"):
             return UNITLESS
         if node.fn == "pdiv":
-            return _unit(Bin("/", node.args[0], node.args[1]), vocab)
+            return _combine("/", inner[0], inner[1])
         if node.fn == "square":
             return f"({inner[0]}^2)" if inner[0] not in (WILDCARD, UNITLESS) else inner[0]
         return inner[0]  # abs, dead keep the unit

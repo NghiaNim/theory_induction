@@ -2,6 +2,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from theory_induction import ops
+from theory_induction.expr import parse
+from theory_induction.fit import fit_inner
+from theory_induction.frame import Frame
+from theory_induction.paper_theories import PUBLISHED
 from theory_induction.synth import PlantedSpec, assign_folds, make_synthetic_panel
 
 
@@ -45,11 +50,12 @@ def test_definitional_identities(panel):
 
 
 def test_planted_signal(panel):
-    from theory_induction import ops
-    g = ops.agg_decay(panel[[f"theory_sticky_q_b{n}qtr" for n in range(13)]].to_numpy(), 0.2453)
-    bad = (panel["fe_q_b1qtr"].to_numpy() <= -0.05)
+    spec = PlantedSpec(ret_beta=0.52)
+    g = ops.agg_decay(panel[[f"theory_sticky_q_b{n}qtr" for n in range(13)]].to_numpy(), spec.gamma)
+    bad = (panel["fe_q_b1qtr"].to_numpy() <= -spec.kappa)
     rmin = panel[["ret_t_b1mo", "ret_t_b2mo", "ret_t_b3mo"]].min(axis=1).to_numpy()
-    expected = 0.3141 * (1 + 0.541 * bad) * g + 0.52 * rmin * np.abs(panel["Fq2_b1qtr"].to_numpy())
+    expected = (spec.beta * (1 + spec.delta * bad) * g
+                + spec.ret_beta * rmin * np.abs(panel["Fq2_b1qtr"].to_numpy()))
     close(panel["signal"], expected)
     resid = panel["dF"] - panel["signal"]
     r2 = 1 - resid.var() / panel["dF"].var()
@@ -86,15 +92,12 @@ def test_deterministic():
 
 
 def test_short_histories_leave_missing_lags(vocab):
-    from theory_induction.expr import parse
-    from theory_induction.fit import fit_inner
-    from theory_induction.frame import Frame
     p = make_synthetic_panel(200, 12, PlantedSpec(), seed=1, burn_in=2)
     first = p[p["t"] == 0]
     assert first["Fq2_b12qtr"].isna().all() and first["theory_sticky_q_b12qtr"].isna().all()
     assert p["Fq2_b1qtr"].notna().all()
     close(p["theory_sticky_q_b1qtr"], lagged(p, "theory_sticky_q_b0qtr"))
-    e = parse("agg_decay(WALK__theory_sticky_q, c=c1) * (1 + c2 * gate(-fe_q_b1qtr, c3))", vocab)
+    e = parse(PUBLISHED["sticky_unless_bad_news"], vocab)
     rows = np.flatnonzero(np.isin(p["fold"], [1, 2, 3, 4]))
     for fill in (None, 0.0):
         res = fit_inner([e], Frame(p, vocab, fill_missing=fill), p["mhat"].to_numpy(), rows, mode="search")

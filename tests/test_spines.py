@@ -77,11 +77,10 @@ def test_render_preserves_the_tree(name, vocab):
 
 
 def test_protected_division_is_not_reassociated(vocab):
-    import pandas as pd
     df = random_frame_df(3, seed=0)
     df["Fq2_b1qtr"] = [0.0, 2.0, 1.0]  # x2 = 0 in row 0
     df["Fq1_b1qtr"] = [1.0, 4.0, -5.0]
     df["Fq3_b1qtr"] = [0.5, 5.0, 1.0]
-    frame = Frame(pd.DataFrame(df), vocab)
+    frame = Frame(df, vocab)
     e = genome_to_expr(Genome("prod_ratio_v_vv", ("Fq1_b1qtr", "Fq2_b1qtr", "Fq3_b1qtr")), vocab)
     np.testing.assert_allclose(evaluate(parse(e.render(), vocab), frame, {}), evaluate(e, frame, {}))

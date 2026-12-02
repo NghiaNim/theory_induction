@@ -2,6 +2,10 @@
 
 Source: `f251988.pdf` (79 pp., "all results are preliminary"). Page/figure/table references below are to that PDF.
 
+**Provenance.** Sections 1, 2, 4.5 and 5 come from reading the paper directly. Section 4 (data sources, WRDS, IBES
+conventions, Afrouzi et al.) was gathered by research agents from the cloned code and from web documentation; each
+subsection says how much of it was re-checked. Anything marked *inference* or *estimate* is not a verified fact.
+
 **Goal:** replicate the *full* induction pipeline to produce our own version of **Figure 11**
 (out-of-sample R² of the 5 known theories + 10 induced theories on quarterly forecast revisions), then extend it.
 The known-theory benchmarks (Figure 1) are considered the easy part.
@@ -55,10 +59,11 @@ the lagged consensus alone explains R² = 0.924 of F_t[Y_{t+1}] (§2.1).
 | WRDS access (IBES summary + actuals, CRSP monthly, WRDS Financial Ratios, IBES–CRSP link) | Not set up yet | Blocks every real-data stage |
 | Compute | This Mac: **8 GB RAM**, 6 cores, no CUDA. Full feature matrix ≈ 487k × 9,606 × 4 B ≈ **19 GB** | m̂ and Ê need a ≥ 64 GB machine (GPU optional for the NN/sequence parts). The search stage only needs the 521 admitted columns (~0.6 GB) and fits on the laptop |
 | LLM API | No `ANTHROPIC_API_KEY` set; budget not yet set | Blocks proposer/binder labels, projection, portability loop |
-| Symbolic-regression engine | Paper's GA is custom (genome = spine + slot fills, cross-spine mutation, same-spine crossover, RF gate). PySR 2.7.3 (Julia backend) fits only the size-capped baseline of Fig 20 | Core of Stage 3 — we write the GA in numpy |
+| Symbolic-regression engine | Paper's GA is custom (genome = spine + slot fills, cross-spine mutation, same-spine crossover, RF gate). PySR (2.7.3 per a research agent; not checked) fits only the size-capped baseline of Fig 20 | Core of Stage 3 — we write the GA in numpy |
 | Which LLM the authors used | Not stated anywhere public (only trace: "work in progress" on Rambachan's site) | Our results will differ by LLM; treat the model as a documented replication choice |
 
-**LLM cost estimate** (Claude API list prices as of 2026-10: Opus 5.5 $4 in / $20 out per MTok, cache reads $0.20;
+**LLM cost estimate — an estimate, not a measurement.** The call counts below are my assumptions (the paper reports
+5,313 labeled examples but not how many LLM calls produced them). Prices: Claude API list prices as of 2026-10: Opus 5.5 $4 in / $20 out per MTok, cache reads $0.20;
 Sonnet 5.5 $2 / $10; Haiku 5.5 $0.10 / $0.50; Batch API −50%). Call count for one full run:
 RF labels ≈ 2,000 fills × ~4 calls ≈ 8,000; projections ≈ 1,000; portability loop ≈ 150 proposals + 1,500 grading calls;
 ≈ 11k calls. With a ~6.5k-token cached prefix and ~1–2k output tokens (incl. thinking): **≈ $250–500 per full run on Opus 5.5**
@@ -67,6 +72,9 @@ RF labels ≈ 2,000 fills × ~4 calls ≈ 8,000; projections ≈ 1,000; portabil
 ## 4. Data sources
 
 ### 4.1 The ZZL (2025) package — what it does and doesn't give us
+
+*Source: a research agent's reading of the cloned code. The login and manual-download lines in `code/00_DataDownload.ipynb`
+were re-checked directly; the rest is the agent's reading, not re-verified.*
 
 - Public: GitHub `yandi-zhu/Man-versus-Machine-Learning-Revisited` (MIT) and Harvard Dataverse doi:10.7910/DVN/YWZJOP.
   Cloned (read-only, never executed) to `external/zzl2025/`. Python 3.11 Jupyter notebooks `code/00`–`06`, relative paths.
@@ -94,6 +102,8 @@ RF labels ≈ 2,000 fills × ~4 calls ≈ 8,000; projections ≈ 1,000; portabil
 
 ### 4.2 WRDS access in practice
 
+*Source: WRDS documentation as reported by a research agent; not independently verified. Confirm before planning around it.*
+
 - `wrds` 3.5.0 (pins `pandas<2.3`, so keep the pull in its own environment). Postgres at `wrds-pgdata.wharton.upenn.edu:9737`;
   auth from `~/.pgpass` or prompt.
 - **MFA:** Python/R Postgres connections accept **Duo push only**, sent to the *account holder's* phone; trust lasts up to
@@ -104,6 +114,8 @@ RF labels ≈ 2,000 fills × ~4 calls ≈ 8,000; projections ≈ 1,000; portabil
 
 ### 4.3 IBES conventions to get right
 
+*Source: WRDS/IBES documentation as reported by a research agent; the FPI point is the agent's inference. Verify on the data.*
+
 - Summary files: `statsum_epsus` (split-adjusted to latest, rounded to 2 dp) vs `statsumu_epsus` (unadjusted, own-date basis).
   Follow ZZL/WRDS "Method 3": unadjusted consensus + actuals rescaled by `cfacshr` (daily CRSP is safer than monthly).
 - FPI 6–9 = Q1–Q4, 1–5 = FY1–FY5, 0 = LTG. **FPI is relative to `statpers`**, so revisions must match snapshots on
@@ -113,6 +125,8 @@ RF labels ≈ 2,000 fills × ~4 calls ≈ 8,000; projections ≈ 1,000; portabil
 - IBES `anndats` and Compustat `rdq` disagree ~20% of the time; ZZL take announcement dates from `rdq` for summary actuals.
 
 ### 4.4 Known-theory specifications (Afrouzi et al. 2023)
+
+*Source: a research agent's reading of the AKLMT paper and replication code; not re-verified.*
 
 AKLMT estimate the six models on experimental AR(1) data (true DGP known), not IBES; the theory-induction paper adapts
 them with Ê in place of the true expectation (Table A3). AKLMT's constant gain uses weights (1/κ)^(t−s) with κ ≈ 1.06;

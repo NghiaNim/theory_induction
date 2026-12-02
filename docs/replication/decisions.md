@@ -19,9 +19,15 @@ Judgment calls made while building workstream 1, each with what it costs if wron
 | Recovery tests | fast test asserts the reliable behavior (sticky mechanism, ≥ 0.9 × ceiling); exact recovery in slow tests with `run_search_restarts` over 3 seeds | measured: exact recovery at pop 40 × 15 gens in 1/6 seeds | exact recovery only checked in the slow suite |
 | Experiment | either round order accepted for the two planted terms | marginal-R² procedure doesn't fix the order | none |
 | Commits | none during execution until the user asked | system rule | none |
+| SSE in the search | Frisch–Waugh projector: intercept and controls factored out once by QR, candidates residualized per call | measured 8–11× faster per SSE; exactly equal to the joint regression (`test_projector_sse_equals_joint_regression`) | none |
+| Shared subtrees | the parser returns equal subtrees as one object, so the memo evaluates repeated slots once | 22 of 72 spines repeat a slot (e.g. `A1 * sgate(A1, …)`) | none (structural equality unchanged) |
+| Aggregate windows | the parser rejects non-constant `k=`/`c=` arguments | makes `parse` a complete validator for LLM output | none |
+| Planted constants | `PlantedSpec` defaults read Table A16 from `paper_theories`; the experiment's `ret_beta` default is the paper's 0.5215 (was 0.52) | one source for paper numbers | none |
 
-## Known gaps (deferred, from the whole-branch review)
+## Known gaps
 
+- **Folds are not stratified.** The paper stratifies firms by coverage and size (Fig A1); `synth.assign_folds` is a
+  plain random split. Needed before real-data results are compared with the paper.
 - No process-parallel evaluation (`n_jobs > 1` raises): real-data searches need it or a bigger machine.
 - Threshold grid uses interpolated quantiles: on 2-valued data, duplicate partitions and an always-on cut.
 - `price_trend` should fix k = 4 (Table A14); `saturating_error_correction` omits the free decay constant on
@@ -31,11 +37,20 @@ Judgment calls made while building workstream 1, each with what it costs if wron
 - Search scores on an 8k–20k row subsample; elites are not re-scored on all search rows before choosing the best.
 - `UnitsGate` treats returns as distinct from unitless (Fig A4 calls them unitless).
 - `GAConfig.max_unary` is ignored (the module constant 2 is used).
-- Gate is evaluated before the cache lookup (costly once it is an RF).
-- Deeply nested LLM output can raise `RecursionError` instead of `ExprSyntaxError`.
-- Parent `Frame` caches float64 copies of every column it touches, with no eviction (~1.2 GB at 285k × 521).
 - float32 storage of whole-cent values can flip inclusive thresholds exactly at the cut.
 - `eval_r2` has no row mask (the paper scores only rows where m̂ is defined).
 - `agg_std`/`agg_range` with one finite member return NaN where the paper's renormalized formula gives 0.
-- The second coordinate sweep can try decay values above the bound before clipping.
 - Synthetic distractor columns are iid per row, and `numup` can exceed `numest`.
+
+## Cleanup considered and not done
+
+- **Unit algebra in `UnitsGate`** works on strings, with name allow-lists for exp/log; it gives inconsistent verdicts
+  (`log(prc)` passes, `log(square(prc))` fails). Redesigning it as exponent maps plus a nonnegativity flag would
+  change gate verdicts, and this gate is a placeholder until the LLM/RF gate exists.
+- **Lag mutation parses column names** (`LAG_RE`) instead of using `Column.lag` metadata; works for all 765 Fig A8
+  names, would silently no-op on other naming.
+- **Frame memory layout** (families stored twice; transposed (m, n) blocks would make window aggregates ~2–8× faster):
+  a redesign worth doing before real-data scale, not a cleanup.
+- **`rng.choice` on Python lists** (≈45 µs per call): under 1% of per-candidate time today.
+- **`Candidate.nodes`, `FitResult.extras`, `eval_r2(params=…)`** are kept although little uses them yet: node counts
+  set the Fig 20 size cap, fold-5 predictions feed bootstrap CIs, and fixed params score the published theories.

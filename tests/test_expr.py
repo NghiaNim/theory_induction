@@ -5,8 +5,9 @@ from conftest import random_frame_df
 from theory_induction import ops
 from theory_induction.expr import ExprSyntaxError, UnknownName, evaluate, parse
 from theory_induction.frame import Frame
+from theory_induction.paper_theories import PUBLISHED
 
-BAD_NEWS = "agg_decay(WALK__theory_sticky_q, c=c1) * (1 + c2 * gate(-fe_q_b1qtr, c3))"
+BAD_NEWS = PUBLISHED["sticky_unless_bad_news"]
 
 
 @pytest.fixture(scope="module")
@@ -94,3 +95,31 @@ def test_frame_rejects_missing_vocab_columns(vocab):
     with pytest.raises(KeyError, match="Fq1_b1qtr"):
         Frame(df, vocab)
     Frame(df, vocab.restrict(c for c in vocab.columns if c != "Fq1_b1qtr"))
+
+
+def test_frame_handles_nullable_dtypes_and_nested_takes(vocab):
+    import pandas as pd
+    df = random_frame_df(6, seed=4)
+    df["Fq1_b1qtr"] = pd.array([1.0, None, 3.0, 4.0, 5.0, 6.0], dtype="Float64")
+    frame = Frame(df, vocab)
+    assert np.isnan(frame.col("Fq1_b1qtr")[1])
+    nested = frame.take(np.array([1, 3, 5])).take(np.array([2, 0]))
+    np.testing.assert_allclose(nested.col("Fq2_b1qtr"), df["Fq2_b1qtr"].to_numpy()[[5, 1]])
+    assert frame._cols.keys() == {"Fq1_b1qtr"}  # sub-frames do not populate the parent's cache
+
+
+def test_parser_rejects_non_constant_windows(vocab):
+    with pytest.raises(ExprSyntaxError):
+        parse("agg_mean(WALK__ret_t, k=Fq2_b1qtr)", vocab)
+    assert parse("agg_decay(WALK__ret_t, c=-c1)", vocab).params == ["c1"]
+
+
+def test_repeated_subtrees_are_shared(vocab):
+    e = parse("agg_decay(WALK__theory_sticky_q, c=c1) * sgate(agg_decay(WALK__theory_sticky_q, c=c1), c2, c3)",
+              vocab)
+    assert e.root.left is e.root.right.args[0]
+
+
+def test_deep_nesting_is_a_syntax_error(vocab):
+    with pytest.raises(ExprSyntaxError):
+        parse("-" * 20000 + "Fq1_b1qtr", vocab)

@@ -24,19 +24,24 @@ import pandas as pd
 from scipy.special import ndtri
 
 from . import ops
+from .paper_theories import PUBLISHED_FOLD5
 from .vocab import AQ_HORIZONS, COUNT_STATS, DISPERSION_STATS, quarterly_vocabulary
 
 BURN_IN = 40  # quarters simulated before the first kept row, so every lag (up to 9 years) exists
 RHO, SIG_Y, LAMBDA, LOWBALL = 0.5, 0.08, 0.4, 0.02
 
 
+_BAD_NEWS = PUBLISHED_FOLD5["sticky_unless_bad_news"]
+
+
 @dataclass(frozen=True)
 class PlantedSpec:
-    beta: float = 0.3141
-    gamma: float = 0.2453
-    delta: float = 0.541
-    kappa: float = 0.05
-    ret_beta: float = 0.0
+    """Planted constants default to the paper's fold-5 fit of sticky unless bad news (Table A16)."""
+    beta: float = _BAD_NEWS["beta"]
+    gamma: float = _BAD_NEWS["params"]["c1"]
+    delta: float = _BAD_NEWS["params"]["c2"]
+    kappa: float = _BAD_NEWS["params"]["c3"]
+    ret_beta: float = 0.0  # set e.g. to PUBLISHED_FOLD5["worst_recent_return"]["beta"] to plant a second term
     noise_sd: float = 1.5
     mhat_noise_sd: float = 0.1
 
@@ -97,7 +102,9 @@ def make_synthetic_panel(n_firms: int, n_quarters: int, spec: PlantedSpec = Plan
     r = rng.normal(0.01, 0.08, (n, n_months))
     logp = np.log(20.0) + rng.normal(0, 0.5, (n, 1)) + np.cumsum(np.log1p(r), axis=1)
     P = np.exp(logp)
-    M = lambda s: 3 * s + 1  # noqa: E731
+    def M(s):  # statement month of snapshot s
+        return 3 * s + 1
+
     rmin = np.full((n, S), np.nan)
     for s in range(1, S):
         rmin[:, s] = r[:, [M(s) - 1, M(s) - 2, M(s) - 3]].min(axis=1)
@@ -210,7 +217,9 @@ def make_synthetic_panel(n_firms: int, n_quarters: int, spec: PlantedSpec = Plan
                     cols[name] = rng.poisson(coverage).astype(float)
                 else:
                     cols[name] = rng.binomial(coverage, 0.25).astype(float)
-    annual = lambda lag: sum(q(Y, lag + j) for j in range(4))  # noqa: E731
+    def annual(lag):  # four-quarter sum of realized EPS
+        return sum(q(Y, lag + j) for j in range(4))
+
     for N in range(13):
         cols[f"EPS_quarter_b{N}qtr"] = q(Y, N)
     for N in range(1, 9):

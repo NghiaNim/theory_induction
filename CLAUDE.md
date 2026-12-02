@@ -11,8 +11,8 @@ or target says what "right" looks like and you have watched it fail.
 
 ```bash
 uv sync
-uv run pytest -m "not slow" -W error::RuntimeWarning   # fast suite, ~1 min, must stay green and under 2 min
-uv run pytest -m slow                                   # search recovery + multi-round experiment, ~30 min
+uv run pytest -m "not slow" -W error::RuntimeWarning   # fast suite, ~15 s, must stay green and under 2 min
+uv run pytest -m slow                                   # search recovery + multi-round experiment, ~11 min
 uv run python scripts/run_synthetic_experiment.py --rounds 2 --generations 30 --restarts 2
 ```
 
@@ -35,12 +35,14 @@ uv run python scripts/run_synthetic_experiment.py --rounds 2 --generations 30 --
 
 ## Hard-won rules
 
+- **Never guess.** Tie every claim to its source (paper page/table, file:line, a test). If something is an
+  inference or an estimate, say so where you write it.
 - **Stochastic search: measure, never cherry-pick.** Check recovery across several seeds; a fast test may assert
   only what holds for every seed measured. Use `run_search_restarts` (paper fn 26) rather than a lucky seed.
 - **Later rounds maximize marginal R²:** earlier theories enter as fixed `controls`; never residualize only the target.
 - **Rendered expressions must round-trip to the same tree** (protected division is not associative).
 - **Paper conventions:** missing inputs zero-filled (`Frame(df, vocab, fill_missing=0.0)`, Table A4); real panels
-  use `vocab.restrict(admitted_columns(df, vocab))`; folds 1–4 search, fold 5 scores, fold 0 holdout is untouched.
+  use `vocab.restrict(admitted_columns(df, vocab))`; folds 1–4 search, fold 5 scores, fold 0 holdout is untouched (folds are not yet stratified as in Fig A1).
 - **A units-only gate lets unbindable tricks through** (exp/log hacks, near-equivalent self-gated forms). Expect
   this until the LLM/RF bindability gate exists; don't read meaning into ungated search output.
 - Column and family names exactly as Fig A8. Keep laptop limits in mind: 8 GB RAM; the full 9,606-column matrix

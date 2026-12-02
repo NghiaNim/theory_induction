@@ -16,7 +16,8 @@ DECAY_C_MAX = 50.0
 
 def _finite(x: np.ndarray) -> np.ndarray:
     x = np.asarray(x, dtype=float)
-    return np.where(np.isinf(x), np.nan, x)
+    inf = np.isinf(x)
+    return np.where(inf, np.nan, x) if inf.any() else x
 
 
 def _arr(x) -> np.ndarray:
@@ -41,9 +42,10 @@ def mul(a, b):
 def pdiv(a, b):
     """a / b if |b| >= 1e-6, else 1 (NaN if either input is NaN)."""
     a, b = np.broadcast_arrays(_arr(a), _arr(b))
+    out = np.ones(a.shape)
     with np.errstate(all="ignore"):
-        out = np.where(np.abs(b) >= PDIV_EPS, a / np.where(np.abs(b) >= PDIV_EPS, b, 1.0), 1.0)
-    out = np.where(np.isnan(a) | np.isnan(b), np.nan, out)
+        np.divide(a, b, out=out, where=np.abs(b) >= PDIV_EPS)
+    out[np.isnan(a) | np.isnan(b)] = np.nan
     return _finite(out)
 
 
@@ -102,74 +104,92 @@ def _window(F: np.ndarray, k) -> np.ndarray:
     return F[:, :k]
 
 
-def _require(W: np.ndarray, min_finite: int, out: np.ndarray) -> np.ndarray:
-    n_ok = np.isfinite(W).sum(axis=1)
+def _require(out: np.ndarray, n_ok: np.ndarray, min_finite: int) -> np.ndarray:
+    """NaN for rows with fewer than `min_finite` finite members."""
     return np.where(n_ok >= min_finite, out, np.nan)
 
 
-def agg_mean(F, k):
-    W = _window(F, k)
+def _masked_mean(W: np.ndarray, ok: np.ndarray, w: np.ndarray | None = None) -> np.ndarray:
+    """Mean of the finite members of each row, or the |w|-normalized weighted mean when `w` is given."""
+    W0 = np.where(ok, W, 0.0)
     with np.errstate(all="ignore"):
-        out = np.nansum(W, axis=1) / np.isfinite(W).sum(axis=1)
-    return _require(W, 1, out)
+        if w is None:
+            return W0.sum(axis=1) / ok.sum(axis=1)
+        return (W0 @ w) / (ok @ np.abs(w))
+
+
+def _window_ok(F, k) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    W = _window(F, k)
+    ok = np.isfinite(W)
+    return W, ok, ok.sum(axis=1)
+
+
+def agg_mean(F, k):
+    W, ok, n = _window_ok(F, k)
+    return _require(_masked_mean(W, ok), n, 1)
 
 
 def agg_max(F, k):
-    W = _window(F, k)
-    out = np.max(np.where(np.isfinite(W), W, -np.inf), axis=1)
-    return _require(W, 1, out)
+    W, ok, n = _window_ok(F, k)
+    return _require(np.max(np.where(ok, W, -np.inf), axis=1), n, 1)
 
 
 def agg_min(F, k):
-    W = _window(F, k)
-    out = np.min(np.where(np.isfinite(W), W, np.inf), axis=1)
-    return _require(W, 1, out)
+    W, ok, n = _window_ok(F, k)
+    return _require(np.min(np.where(ok, W, np.inf), axis=1), n, 1)
 
 
 def agg_range(F, k):
-    W = _window(F, k)
-    return _require(W, 2, _finite(agg_max(F, k) - agg_min(F, k)))
+    W, ok, n = _window_ok(F, k)
+    hi = np.max(np.where(ok, W, -np.inf), axis=1)
+    lo = np.min(np.where(ok, W, np.inf), axis=1)
+    with np.errstate(all="ignore"):
+        return _require(_finite(hi - lo), n, 2)
 
 
 def agg_std(F, k):
     """Population standard deviation over the k newest members."""
-    W = _window(F, k)
-    ok = np.isfinite(W)
-    n = ok.sum(axis=1)
+    W, ok, n = _window_ok(F, k)
+    mean = _masked_mean(W, ok)
     with np.errstate(all="ignore"):
-        mean = np.where(ok, W, 0.0).sum(axis=1) / n
         var = np.where(ok, (W - mean[:, None]) ** 2, 0.0).sum(axis=1) / n
-    return _require(W, 2, np.sqrt(var))
+    return _require(np.sqrt(var), n, 2)
 
 
 def agg_trend(F, k):
     """OLS slope of the k newest members on the time index, oldest = 0 ... newest = k - 1."""
-    W = _window(F, k)
+    W, ok, n = _window_ok(F, k)
     kk = W.shape[1]
     tau = (kk - 1 - np.arange(kk, dtype=float))[None, :]  # column 0 (newest) has the largest time index
-    ok = np.isfinite(W)
-    n = ok.sum(axis=1)
     with np.errstate(all="ignore"):
         tbar = np.where(ok, tau, 0.0).sum(axis=1) / n
-        xbar = np.where(ok, W, 0.0).sum(axis=1) / n
+        xbar = _masked_mean(W, ok)
         dt = np.where(ok, tau - tbar[:, None], 0.0)
         dx = np.where(ok, W - xbar[:, None], 0.0)
         out = (dt * dx).sum(axis=1) / (dt ** 2).sum(axis=1)
-    return _finite(_require(W, 2, out))
+    return _finite(_require(out, n, 2))
 
 
-def agg_decay(F, c):
-    """Weighted mean over all members: w_a = c^a (c >= 0); w_0 = 1, w_a = -|c|^a (c < 0); |c| <= 50."""
-    F = np.atleast_2d(_arr(F))
+def decay_weights(c: float, m: int) -> np.ndarray:
+    """w_a = c^a (c >= 0); w_0 = 1, w_a = -|c|^a (c < 0); |c| clipped to 50."""
     c = float(np.clip(float(c), -DECAY_C_MAX, DECAY_C_MAX))
-    ages = np.arange(F.shape[1], dtype=float)
-    w = np.abs(c) ** ages
+    w = np.abs(c) ** np.arange(m, dtype=float)
     w[0] = 1.0
     if c < 0:
         w[1:] = -w[1:]
+    return w
+
+
+def agg_decay(F, c):
+    """Weighted mean over all members with decay_weights(c), normalized by the sum of |w| over finite members."""
+    F = np.atleast_2d(_arr(F))
     ok = np.isfinite(F)
+    return agg_decay_parts(np.where(ok, F, 0.0), ok.astype(float), ok.any(axis=1), c)
+
+
+def agg_decay_parts(F0: np.ndarray, okf: np.ndarray, any_ok: np.ndarray, c) -> np.ndarray:
+    """agg_decay from a family's cached zero-filled values, finite mask (as float) and any-finite rows."""
+    w = decay_weights(c, F0.shape[1])
     with np.errstate(all="ignore"):
-        num = np.where(ok, F * w[None, :], 0.0).sum(axis=1)
-        den = np.where(ok, np.abs(w)[None, :], 0.0).sum(axis=1)
-        out = num / den
-    return _finite(_require(F, 1, out))
+        out = (F0 @ w) / (okf @ np.abs(w))
+    return _finite(np.where(any_ok, out, np.nan))

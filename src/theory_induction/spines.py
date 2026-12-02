@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal, Sequence
+from typing import Sequence
 
 import numpy as np
 
 from .expr import Expr, parse
 from .vocab import Vocabulary
 
-AggOp = Literal["mean", "max", "min", "trend", "std", "range", "decay"]
 AGG_OPS: tuple[str, ...] = ("mean", "max", "min", "trend", "std", "range", "decay")
 UNARY_OPS: tuple[str, ...] = ("sign", "abs", "square", "exp", "log", "dead")
 MAX_UNARY = 2

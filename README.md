@@ -13,8 +13,8 @@ Replication of Ma, Mullainathan & Rambachan (Nov 2026), *Machine Learning as a T
 
 ```bash
 uv sync                      # Python 3.12 environment from pyproject.toml
-uv run pytest -m "not slow"  # fast suite (~75 s)
-uv run pytest -m slow        # search-recovery and multi-round tests (long)
+uv run pytest -m "not slow"  # fast suite (~15 s)
+uv run pytest -m slow        # search-recovery and multi-round tests (~11 min)
 ```
 
 ## Synthetic experiment (no data or API key needed)

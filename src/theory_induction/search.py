@@ -1,7 +1,7 @@
 """Genetic search over spine genomes (paper section 4.4, Appendix C.2).
 
-Objective: maximize the rotating-CV R^2 against the target (the black box, or its residual on earlier theories)
-over genomes the bindability gate keeps (p_bind >= 0.5); only kept candidates breed. Moves: mutation (swap a
+Objective: maximize the rotating-CV R^2 against the target (the black box; in later rounds, the marginal R^2 over
+the theories already found, which enter as fixed controls) over genomes the bindability gate keeps (p_bind >= 0.5); only kept candidates breed. Moves: mutation (swap a
 fill, shift a column's lag, move the fills onto another spine, toggle a unary decoration), same-spine crossover
 (each slot inherited from either parent), and random immigrants. Returns the Pareto frontier of R^2 vs p_bind.
 """
@@ -14,10 +14,10 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .expr import ExprSyntaxError
-from .fit import cv_r2, fit_inner
+from .fit import SEARCH_FOLDS, _controls, cv_r2, fit_inner
 from .frame import Frame
 from .gate import BindabilityGate
-from .spines import (MAX_UNARY, SPINES, UNARY_OPS, AggFill, Genome, genome_to_expr, random_fill,
+from .spines import (AGG_OPS, MAX_UNARY, SPINES, UNARY_OPS, AggFill, Genome, genome_to_expr, random_fill,
                      random_genome)
 from .vocab import Vocabulary
 
@@ -73,7 +73,7 @@ def mutate(g: Genome, rng: np.random.Generator, vocab: Vocabulary, columns: Sequ
         i = int(rng.integers(len(slots)))
         if slots[i] == "A" and rng.random() < 0.5:
             f = fills[i]
-            fills[i] = (AggFill(str(rng.choice(["mean", "max", "min", "trend", "std", "range", "decay"])), f.family)
+            fills[i] = (AggFill(str(rng.choice(AGG_OPS)), f.family)
                         if rng.random() < 0.5 else AggFill(f.op, str(rng.choice(families))))
         else:
             fills[i] = random_fill(rng, slots[i], columns, families)
@@ -126,8 +126,7 @@ def neighbors(g: Genome, columns: Sequence[str], families: Sequence[str], max_pe
             alts = [c for c in columns if c != fill]
         else:
             alts = [AggFill(fill.op, f) for f in families if f != fill.family]
-            alts += [AggFill(op, fill.family) for op in ("mean", "max", "min", "trend", "std", "range", "decay")
-                     if op != fill.op]
+            alts += [AggFill(op, fill.family) for op in AGG_OPS if op != fill.op]
         if max_per_slot is not None and len(alts) > max_per_slot:
             alts = [alts[j] for j in sorted(rng.choice(len(alts), max_per_slot, replace=False))]
         for alt in alts:
@@ -161,18 +160,17 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
     columns = list(columns) if columns is not None else list(vocab.columns)
     families = list(families) if families is not None else list(vocab.families)
 
-    rows = np.flatnonzero(np.isin(folds, [1, 2, 3, 4]) & np.isfinite(target))
+    rows = np.flatnonzero(np.isin(folds, SEARCH_FOLDS) & np.isfinite(target))
     if len(rows) > config.row_subsample:
         rows = np.sort(rng.choice(rows, config.row_subsample, replace=False))
     sub, ys, fs = frame.take(rows), np.asarray(target, float)[rows], np.asarray(folds)[rows]
     all_rows = np.arange(len(rows))
-    C = None if controls is None else np.asarray(controls, float).reshape(len(target), -1)[rows]
+    C = None if controls is None else _controls(controls, rows)
     base = cv_r2([], sub, ys, fs, {}, controls=C) if C is not None else 0.0
 
     cache: dict[str, Candidate] = {}
 
     def evaluate(g: Genome) -> Candidate:
-        p = gate.p_bind(g, vocab)
         try:
             e = genome_to_expr(g, vocab)
         except (ExprSyntaxError, ValueError):
@@ -180,11 +178,12 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
         key = e.render()
         if key in cache:
             return cache[key]
+        p = gate.p_bind(g, vocab)
         if p < KEEP:
             cand = Candidate(g, key, -np.inf, p, {}, e.nodes)
         else:
             fit = fit_inner([e], sub, ys, all_rows, mode="search", seed=config.seed, controls=C)
-            score = cv_r2([e], sub, ys, fs, fit.params, controls=C) - base
+            score = cv_r2([e], sub, ys, fs, fit.params, controls=C, X=fit.extras["X"]) - base
             cand = Candidate(g, key, score if np.isfinite(score) else -np.inf, p, fit.params, e.nodes)
         cache[key] = cand
         return cand
@@ -196,18 +195,24 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
                 return c
         return c
 
-    pop = [feasible(lambda: random_genome(rng, vocab, columns=columns, families=families))
-           for _ in range(config.pop_size)]
+    def immigrant() -> Candidate:
+        return feasible(lambda: random_genome(rng, vocab, columns=columns, families=families))
+
+    def ranked(cands) -> list[Candidate]:
+        """Kept candidates, one per distinct expression, best first."""
+        return sorted({c.expr: c for c in cands if c.p_bind >= KEEP}.values(), key=lambda c: -c.r2_cv)
+
+    pop = [immigrant() for _ in range(config.pop_size)]
     history: list[float] = []
     best = max(pop, key=lambda c: c.r2_cv)
     polished: set[str] = set()
     for _ in range(config.n_generations):
-        kept = sorted({c.expr: c for c in pop if c.p_bind >= KEEP}.values(), key=lambda c: -c.r2_cv)
+        kept = ranked(pop)
         for top in [c for c in kept if c.expr not in polished][: config.local_search_top]:
             polished.add(top.expr)
             kept.extend(evaluate(nb) for nb in neighbors(top.genome, columns, families,
                                                           config.local_search_max, rng))
-        kept = sorted({c.expr: c for c in kept if c.p_bind >= KEEP}.values(), key=lambda c: -c.r2_cv)
+        kept = ranked(kept)
         elites = kept[: config.elite] or pop[: config.elite]
         children: list[Candidate] = []
         while len(children) < config.pop_size - len(elites) - config.n_immigrants:
@@ -219,8 +224,7 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
             else:
                 children.append(feasible(lambda: mutate(a.genome, rng, vocab, columns, families,
                                                          config.max_unary)))
-        immigrants = [feasible(lambda: random_genome(rng, vocab, columns=columns, families=families))
-                      for _ in range(config.n_immigrants)]
+        immigrants = [immigrant() for _ in range(config.n_immigrants)]
         pop = elites + children + immigrants
         gen_best = max(pop, key=lambda c: c.r2_cv)
         if gen_best.r2_cv > best.r2_cv:

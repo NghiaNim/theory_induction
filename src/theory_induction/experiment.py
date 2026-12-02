@@ -15,12 +15,11 @@ from pathlib import Path
 import numpy as np
 
 from .expr import parse
-from .fit import design, eval_r2, r2
+from .fit import SCORE_FOLD, design, eval_r2, joint_params, r2
 from .frame import Frame
 from .gate import UnitsGate
-from .paper_theories import ALL_FIVE, KNOWN, PUBLISHED
+from .paper_theories import ALL_FIVE, KNOWN, PUBLISHED, PUBLISHED_FOLD5
 from .search import GAConfig, run_search_restarts
-from .spines import AggFill
 from .synth import PlantedSpec, make_synthetic_panel
 from .vocab import quarterly_vocabulary
 
@@ -45,7 +44,7 @@ RESTRICTED_FAMILIES = [
 class ExperimentConfig:
     n_firms: int = 2000
     n_quarters: int = 40
-    ret_beta: float = 0.52
+    ret_beta: float = PUBLISHED_FOLD5["worst_recent_return"]["beta"]
     rounds: int = 2
     seed: int = 0
     vocab: str = "restricted"  # "restricted" (40 columns, 10 families) or "full" (765, 89)
@@ -53,15 +52,6 @@ class ExperimentConfig:
     ga: GAConfig = field(default_factory=lambda: GAConfig(pop_size=60, n_generations=30, elite=20,
                                                           n_immigrants=8, row_subsample=8000))
 
-
-def _floatify(x):
-    if isinstance(x, dict):
-        return {k: _floatify(v) for k, v in x.items()}
-    if isinstance(x, (list, tuple)):
-        return [_floatify(v) for v in x]
-    if isinstance(x, (np.floating, np.integer)):
-        return x.item()
-    return x
 
 
 def run_experiment(cfg: ExperimentConfig, out_dir: str | Path) -> dict:
@@ -80,18 +70,17 @@ def run_experiment(cfg: ExperimentConfig, out_dir: str | Path) -> dict:
         res = run_search_restarts(frame, mhat, folds, v, UnitsGate(), cfg.ga, seeds,
                                   columns=columns, families=families, controls=controls)
         best = res.best
-        found.append((parse(best.expr, v), best.params))
+        expr = parse(best.expr, v)
+        found.append((expr, best.params))
         rounds.append({
             "round": r + 1, "expr": best.expr, "spine": best.genome.spine, "r2_cv_marginal": best.r2_cv,
-            "families": sorted({f.family for f in best.genome.fills if isinstance(f, AggFill)}),
-            "columns": sorted({f for f in best.genome.fills if isinstance(f, str)}),
+            "families": sorted(expr.families), "columns": sorted(expr.columns),
             "params": best.params, "history": res.history, "n_evaluated": res.n_evaluated,
         })
 
-    test = folds == 5
+    test = folds == SCORE_FOLD
     exprs = [e for e, _ in found]
-    init = {f"e{i}:{k}": val for i, (_, p) in enumerate(found) for k, val in p.items()} if len(found) > 1 \
-        else dict(found[0][1])
+    init = joint_params([p for _, p in found])
     fold5 = {"true_signal": r2(dF[test], signal[test]), "mhat": r2(dF[test], mhat[test])}
     for i, (e, p) in enumerate(found):
         fold5[f"induced_{i + 1}_alone"] = eval_r2([e], frame, dF, folds, init=p).r2
@@ -106,8 +95,9 @@ def run_experiment(cfg: ExperimentConfig, out_dir: str | Path) -> dict:
     denom = fold5["mhat"] - fold5["known_all_five"]
     fold5["gap_closed"] = (fold5["induced_joint"] - fold5["known_all_five"]) / denom if denom > 0 else float("nan")
 
-    report = _floatify({"config": asdict(cfg), "rounds": rounds, "fold5": fold5})
+    report = {"config": asdict(cfg), "rounds": rounds, "fold5": fold5}
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "report.json").write_text(json.dumps(report, indent=2))
-    return report
+    text = json.dumps(report, indent=2, default=lambda o: o.item())  # numpy scalars -> Python numbers
+    (out / "report.json").write_text(text)
+    return json.loads(text)
