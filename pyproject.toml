@@ -1,0 +1,29 @@
+[project]
+name = "theory-induction"
+version = "0.1.0"
+description = "Replication of Ma, Mullainathan & Rambachan (2026), Machine Learning as a Tool for Theory Induction"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "scipy>=1.13",
+    "scikit-learn>=1.5",
+    "pyarrow>=16",
+    "pyyaml>=6",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/theory_induction"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long-running search/recovery tests (deselect with -m 'not slow')"]
+addopts = "-ra"

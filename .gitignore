@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.superpowers/
+external/
+data/
+results/
+*.parquet
+.DS_Store
+
+# Unreleased working paper: keep local, the repo is public
+f251988.pdf

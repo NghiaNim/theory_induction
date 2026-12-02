@@ -1,0 +1,74 @@
+# Replication targets from Ma, Mullainathan & Rambachan (Nov 2026), f251988.pdf.
+# value: the paper's number. tol: accepted |ours - paper|.
+# Tolerance rules: counts +/-5%; R2 +/-0.02 unless the paper reports a CI (then at least the CI half-width);
+# coefficients +/-25% relative; shares +/-0.05.
+# Our fold assignment and LLM differ from the authors', so sampling noise of about the paper's CI widths is expected.
+
+# --- Data (Table A2, A18, section 2.1) ---
+D1_firm_quarters: {value: 486943, tol: 24347, source: "Table A2", description: "quarterly panel firm-quarters"}
+D1_firms: {value: 14917, tol: 746, source: "Table A2", description: "quarterly panel firms"}
+D1_median_quarters_per_firm: {value: 19, tol: 2, source: "Table A2", description: "median quarters per firm"}
+D2_revision_n: {value: 405787, tol: 20289, source: "Table A2", description: "N with forecast revision"}
+D2_revision_mean: {value: -0.03, tol: 0.01, source: "Table A2", description: "mean forecast revision ($/share)"}
+D2_revision_sd: {value: 0.16, tol: 0.02, source: "Table A2", description: "SD forecast revision"}
+D2_revision_p10: {value: -0.13, tol: 0.02, source: "Table A2", description: "P10 forecast revision"}
+D2_revision_p50: {value: -0.01, tol: 0.01, source: "Table A2", description: "P50 forecast revision"}
+D2_revision_p90: {value: 0.05, tol: 0.01, source: "Table A2", description: "P90 forecast revision"}
+D3_forecast_mean: {value: 0.33, tol: 0.03, source: "Table A2", description: "mean consensus F_t[Y_t+1]"}
+D3_forecast_sd: {value: 0.60, tol: 0.05, source: "Table A2", description: "SD consensus F_t[Y_t+1]"}
+D3_analysts_mean: {value: 6.1, tol: 0.5, source: "Table A2", description: "mean analysts per consensus"}
+D4_lagged_consensus_r2: {value: 0.924, tol: 0.02, source: "section 2.1", description: "R2 of F_t[Y_t+1] on F_t-1[Y_t+1]"}
+D5_annual_firm_years: {value: 110963, tol: 5548, source: "Table A18", description: "annual panel firm-years"}
+D5_annual_firms: {value: 13281, tol: 664, source: "Table A18", description: "annual panel firms"}
+D5_annual_revision_n: {value: 75524, tol: 3776, source: "Table A18", description: "annual N with revision"}
+D5_annual_revision_mean: {value: -0.22, tol: 0.05, source: "Table A18", description: "annual mean revision"}
+D5_annual_revision_sd: {value: 0.93, tol: 0.08, source: "Table A18", description: "annual SD revision"}
+
+# --- Known theories and the black box (Figure 1, A2, 14; section 2.2) ---
+K1_sticky: {value: 0.183, tol: 0.02, source: "Figure 1", description: "sticky expectations alone, OOS R2 on dF, folds 1-5 pooled"}
+K2_all_five: {value: 0.217, tol: 0.02, source: "Figure 1", description: "five known theories combined, OOS R2 on dF"}
+K3_mhat: {value: 0.402, tol: 0.03, source: "section 2.2", description: "ML benchmark mhat OOS R2 on dF"}
+K4_all_five_on_mhat: {value: 0.579, tol: 0.03, source: "Figure A2", description: "five known combined, target mhat"}
+K5_adaptive_plus_rational: {value: 0.135, tol: 0.02, source: "Figure 14", description: "adaptive + rational, fold 5"}
+K5_plus_sticky: {value: 0.212, tol: 0.02, source: "Figure 14", description: "adaptive + rational + sticky, fold 5"}
+
+# --- Search internals (Figure A10, Table A10, section 5.5) ---
+S1_sticky_on_mhat: {value: 0.472, tol: 0.03, source: "Figure A10", description: "plain sticky R2 vs mhat in the search"}
+S2_rf_auc: {value: 0.959, tol: 0.03, source: "Table A10", description: "bindability RF held-out AUC"}
+S2_rf_accuracy: {value: 0.867, tol: 0.05, source: "Table A10", description: "bindability RF held-out accuracy at 0.5"}
+S3_no_binding_sr_on_mhat: {value: 0.640, tol: 0.03, source: "Figure 20", description: "size-capped SR without bindability, R2 vs mhat"}
+
+# --- Induced theories, quarterly, fold 5 (Figure 11-14, Tables A14, A16) ---
+T1_bad_news_sticky: {value: 0.198, tol: 0.02, source: "Figure 11", description: "sticky unless bad news, alone"}
+T1_gain_over_sticky: {value: 0.016, tol: 0.006, source: "Figure 11", description: "bad-news sticky minus sticky, CI [0.010, 0.022]"}
+T2_hd_sticky: {value: 0.191, tol: 0.02, source: "Table A14", description: "history-dependent sticky, alone"}
+T2_hd_rational: {value: 0.118, tol: 0.02, source: "Table A14", description: "history-dependent rational, alone"}
+T2_rational_update_volatility: {value: 0.012, tol: 0.01, source: "Table A14", description: "alone"}
+T2_worst_recent_return: {value: 0.053, tol: 0.02, source: "Table A14", description: "alone"}
+T2_stale_forecast_level: {value: 0.016, tol: 0.01, source: "Table A14", description: "alone"}
+T2_saturating_error_correction: {value: 0.030, tol: 0.02, source: "Table A14", description: "alone (Table 2 says 3.5%)"}
+T2_fixed_target_momentum: {value: 0.024, tol: 0.015, source: "Table A14", description: "alone"}
+T2_price_trend: {value: 0.053, tol: 0.02, source: "Table A14", description: "alone"}
+T2_rolling_target_momentum: {value: 0.074, tol: 0.02, source: "Table A14", description: "alone"}
+T3_bad_news_beta: {value: 0.3141, tol: 0.0785, source: "Table A16", description: "beta, fold-5 refit"}
+T3_bad_news_gamma: {value: 0.2453, tol: 0.0613, source: "Table A16", description: "gamma, fold-5 refit"}
+T3_bad_news_delta: {value: 0.541, tol: 0.135, source: "Table A16", description: "delta, fold-5 refit"}
+T3_bad_news_kappa: {value: 0.05, tol: 0.0125, source: "Table A16", description: "kappa, fold-5 refit"}
+T4_hd_sticky_gamma: {value: 0.239, tol: 0.06, source: "Figure 16 / A12", description: "gamma of HD sticky fit on dF"}
+T5_best_two: {value: 0.234, tol: 0.02, source: "Figure 14", description: "best two induced theories together"}
+T5_all_ten: {value: 0.275, tol: 0.02, source: "Figure 14 / Table A14", description: "all ten induced theories together"}
+T5_gap_closed: {value: 0.325, tol: 0.08, source: "Figure 14", description: "share of known-to-mhat gap closed by all ten"}
+T6_induced_positive_marginal: {value: 8, tol: 2, source: "Figure 12", description: "induced theories with marginal R2 CI above 0 (of 10)"}
+T7_corr_induced: {value: 0.17, tol: 0.08, source: "Figure 13", description: "mean pairwise corr, induced"}
+T7_corr_known: {value: 0.47, tol: 0.08, source: "Figure 13", description: "mean pairwise corr, known"}
+
+# --- Portability loop (Figure 8) ---
+P1_naive_quarter_share: {value: 0.90, tol: 0.15, source: "Figure 8", description: "naive descriptions mentioning 'quarter'"}
+P1_loop_term_share: {value: 0.0, tol: 0.05, source: "Figure 8", description: "loop descriptions mentioning any analyst term"}
+
+# --- Annual port (Figures 18, 19, 22) ---
+A1_bad_news_sticky_annual: {value: 0.637, tol: 0.043, source: "Figure 18", description: "CI [0.594, 0.674]"}
+A1_sticky_annual: {value: 0.628, tol: 0.043, source: "Figure 18", description: "sticky on annual revisions"}
+A2_all_five_annual: {value: 0.643, tol: 0.03, source: "Table A17", description: "five known combined, annual fold 5"}
+A2_gap_closed_annual: {value: 0.189, tol: 0.135, source: "Figure 19", description: "CI [0.054, 0.318]"}
+A3_port_without_words: {value: 0.0, tol: 0.05, source: "Figure 22", description: "R2 when porting without words"}
