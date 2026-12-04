@@ -12,6 +12,8 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+from threadpoolctl import threadpool_limits
+
 from theory_induction.experiment import ExperimentConfig, run_experiment
 
 
@@ -39,7 +41,11 @@ def main(argv: list[str] | None = None) -> dict:
                   seed=args.seed, vocab=args.vocab, restarts=args.restarts, ga=ga)
     out = args.out or Path("results/synthetic") / datetime.now().strftime("%Y%m%d-%H%M%S")
     t0 = time.time()
-    report = run_experiment(cfg, out)
+    # One BLAS thread for the whole run (panel, every search round, final fold-5 scoring), not just inside
+    # run_search, whose own limit restores the startup count on exit: results then match across core counts and no
+    # idle BLAS threads spin (Sherlock -c 16: CPU/wall 14.5 without this, 1.0 with it, same results and wall time).
+    with threadpool_limits(limits=1):
+        report = run_experiment(cfg, out)
     print(f"\nfinished in {time.time() - t0:.0f}s; report: {out / 'report.json'}\n")
     for r in report["rounds"]:
         print(f"round {r['round']}: marginal R2_cv {r['r2_cv_marginal']:.4f}  ({r['n_evaluated']} evaluated)")
