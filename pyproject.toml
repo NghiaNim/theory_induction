@@ -11,6 +11,7 @@ dependencies = [
     "scikit-learn>=1.5",
     "pyarrow>=16",
     "pyyaml>=6",
+    "threadpoolctl>=3.5",
 ]
 
 [dependency-groups]

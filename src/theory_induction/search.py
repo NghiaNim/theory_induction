@@ -4,16 +4,26 @@ Objective: maximize the rotating-CV R^2 against the target (the black box; in la
 the theories already found, which enter as fixed controls) over genomes the bindability gate keeps (p_bind >= 0.5); only kept candidates breed. Moves: mutation (swap a
 fill, shift a column's lag, move the fills onto another spine, toggle a unary decoration), same-spine crossover
 (each slot inherited from either parent), and random immigrants. Returns the Pareto frontier of R^2 vs p_bind.
+
+Parallel evaluation (`GAConfig.n_jobs > 1`) changes speed, never results. Only the fits run in worker processes,
+one batch at a time: the initial population, each generation's local-search neighbours, and its children plus
+immigrants. Everything else stays in this process in the serial order: every RNG draw, the gate, the feasibility
+retries (they depend on p_bind, never on a fit) and the cache, whose keys keep their serial insertion order.
 """
 from __future__ import annotations
 
+import multiprocessing
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+import pandas as pd
+from threadpoolctl import threadpool_limits
 
-from .expr import ExprSyntaxError
+from .expr import Expr, ExprSyntaxError
 from .fit import SEARCH_FOLDS, _controls, cv_r2, fit_inner
 from .frame import Frame
 from .gate import BindabilityGate
@@ -34,6 +44,7 @@ class GAConfig:
     p_crossover: float = 0.3
     max_unary: int = MAX_UNARY
     row_subsample: int = 20000
+    # Worker processes for candidate fits; 1 fits in this process. Results do not depend on it.
     n_jobs: int = 1
     seed: int = 0
     # Our addition (not in the paper's GA): each generation, try single-slot fill swaps on the top
@@ -41,6 +52,10 @@ class GAConfig:
     # ~50 generations instead of the paper's ~500.
     local_search_top: int = 1
     local_search_max: int = 60
+
+    def __post_init__(self):
+        if self.n_jobs < 1:
+            raise ValueError(f"n_jobs must be at least 1, got {self.n_jobs}")
 
 
 @dataclass(frozen=True)
@@ -146,6 +161,87 @@ def pareto(cands: Sequence[Candidate]) -> list[Candidate]:
     return out
 
 
+# ------------------------------------------------------------- fitting (in this process or in workers)
+
+
+@dataclass(frozen=True, eq=False)
+class _FitData:
+    """Everything a candidate's fit depends on besides its formula: the search's row subsample, its folds, the
+    controls on those rows, the controls-only CV R^2, and the seed."""
+    frame: Frame
+    y: np.ndarray
+    folds: np.ndarray
+    controls: np.ndarray | None
+    base: float
+    seed: int
+
+    def fit(self, e: Expr) -> tuple[dict[str, float], float]:
+        """Inner constants on the subsample, then the (marginal) rotating-CV R^2: the expensive part of a candidate."""
+        fit = fit_inner([e], self.frame, self.y, np.arange(len(self.y)), mode="search", seed=self.seed,
+                        controls=self.controls)
+        score = cv_r2([e], self.frame, self.y, self.folds, fit.params, controls=self.controls,
+                      X=fit.extras["X"]) - self.base
+        return fit.params, score if np.isfinite(score) else -np.inf
+
+    def compact(self, vocab: Vocabulary, columns: Sequence[str], families: Sequence[str]) -> dict:
+        """What workers need, shipped once per worker: the subsample's values of the columns a genome can use."""
+        fams = {f: vocab.families[f] for f in families if f in vocab.families}
+        wanted = {c for c in columns if c in vocab.columns}.union(*(f.members for f in fams.values()))
+        names = [c for c in vocab.columns if c in wanted] + sorted(wanted - set(vocab.columns))
+        return dict(values={c: self.frame.col(c) for c in names},
+                    vocab=Vocabulary({c: vocab.columns[c] for c in names if c in vocab.columns}, fams),
+                    fill_missing=self.frame.fill_missing, y=self.y, folds=self.folds, controls=self.controls,
+                    base=self.base, seed=self.seed)
+
+    @classmethod
+    def from_compact(cls, d: dict) -> "_FitData":
+        # The values are already subsampled and filled, so the worker's Frame reads them back unchanged.
+        frame = Frame(pd.DataFrame(d["values"]), d["vocab"], fill_missing=d["fill_missing"])
+        return cls(frame, d["y"], d["folds"], d["controls"], d["base"], d["seed"])
+
+
+_WORKER_DATA: _FitData | None = None  # set in each worker process by _init_worker
+
+
+def _init_worker(compact: dict) -> None:
+    global _WORKER_DATA
+    threadpool_limits(1)  # one BLAS thread per worker: n_jobs workers use n_jobs cores (and match this process)
+    _WORKER_DATA = _FitData.from_compact(compact)
+
+
+def _fit_in_worker(e: Expr) -> tuple[dict[str, float], float]:
+    return _WORKER_DATA.fit(e)
+
+
+@contextmanager
+def _fit_pool(n_jobs: int, data: _FitData, vocab: Vocabulary, columns: Sequence[str],
+              families: Sequence[str]) -> Iterator[ProcessPoolExecutor | None]:
+    """Worker processes for one search's fits (None when n_jobs == 1: fit in this process); shut down on exit."""
+    if n_jobs == 1:
+        yield None
+        return
+    # spawn everywhere: Linux jobs start workers the way the macOS tests do, and no threaded process is forked.
+    pool = ProcessPoolExecutor(n_jobs, mp_context=multiprocessing.get_context("spawn"), initializer=_init_worker,
+                               initargs=(data.compact(vocab, columns, families),))
+    try:
+        yield pool
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+@dataclass(eq=False)
+class _Pending:
+    """A kept candidate whose fit waits for the rest of its batch; becomes `cand` when the batch is fitted."""
+    genome: Genome
+    key: str
+    p_bind: float
+    tree: Expr
+    cand: Candidate | None = None
+
+
+# ---------------------------------------------------------------- the GA
+
+
 def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocabulary, gate: BindabilityGate,
                config: GAConfig = GAConfig(), columns: Sequence[str] | None = None,
                families: Sequence[str] | None = None, controls: np.ndarray | None = None) -> SearchResult:
@@ -153,9 +249,8 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
 
     With `controls` (n x q prediction columns of theories already found), every candidate is scored on the joint
     model and `Candidate.r2_cv` is its marginal CV R^2 over the controls (paper section 4.7).
+    With `config.n_jobs > 1`, candidate fits run in that many worker processes; the result is the same.
     """
-    if config.n_jobs != 1:
-        raise NotImplementedError("parallel evaluation is not implemented yet")
     rng = np.random.default_rng(config.seed)
     columns = list(columns) if columns is not None else list(vocab.columns)
     families = list(families) if families is not None else list(vocab.families)
@@ -164,13 +259,22 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
     if len(rows) > config.row_subsample:
         rows = np.sort(rng.choice(rows, config.row_subsample, replace=False))
     sub, ys, fs = frame.take(rows), np.asarray(target, float)[rows], np.asarray(folds)[rows]
-    all_rows = np.arange(len(rows))
     C = None if controls is None else _controls(controls, rows)
-    base = cv_r2([], sub, ys, fs, {}, controls=C) if C is not None else 0.0
+    # Every fit runs with one BLAS thread, here and in workers, so the arithmetic does not depend on n_jobs or on
+    # OMP_NUM_THREADS (multithreaded reductions round differently, which can reorder near-ties).
+    with threadpool_limits(1):
+        base = cv_r2([], sub, ys, fs, {}, controls=C) if C is not None else 0.0
+        data = _FitData(sub, ys, fs, C, base, config.seed)
+        with _fit_pool(config.n_jobs, data, vocab, columns, families) as pool:
+            return _evolve(data, pool, rng, vocab, gate, config, columns, families)
 
-    cache: dict[str, Candidate] = {}
 
-    def evaluate(g: Genome) -> Candidate:
+def _evolve(data: _FitData, pool: ProcessPoolExecutor | None, rng: np.random.Generator, vocab: Vocabulary,
+            gate: BindabilityGate, config: GAConfig, columns: list[str], families: list[str]) -> SearchResult:
+    cache: dict[str, Candidate | _Pending] = {}
+    pending: list[_Pending] = []  # this batch's distinct new kept expressions, in first-seen order
+
+    def evaluate(g: Genome) -> Candidate | _Pending:
         try:
             e = genome_to_expr(g, vocab)
         except (ExprSyntaxError, ValueError):
@@ -181,40 +285,51 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
         p = gate.p_bind(g, vocab)
         if p < KEEP:
             cand = Candidate(g, key, -np.inf, p, {}, e.nodes)
-        else:
-            fit = fit_inner([e], sub, ys, all_rows, mode="search", seed=config.seed, controls=C)
-            score = cv_r2([e], sub, ys, fs, fit.params, controls=C, X=fit.extras["X"]) - base
-            cand = Candidate(g, key, score if np.isfinite(score) else -np.inf, p, fit.params, e.nodes)
+        elif pool is None:
+            params, score = data.fit(e)
+            cand = Candidate(g, key, score, p, params, e.nodes)
+        else:  # fitted in resolve(); the key takes its place in the cache's order now, as it would serially
+            cand = _Pending(g, key, p, e)
+            pending.append(cand)
         cache[key] = cand
         return cand
 
-    def feasible(make) -> Candidate:
+    def resolve(handles: list) -> list[Candidate]:
+        """Fit the batch's pending expressions in the workers (each once) and swap in the final candidates."""
+        if pending:
+            for h, (params, score) in zip(pending, pool.map(_fit_in_worker, [h.tree for h in pending])):
+                h.cand = cache[h.key] = Candidate(h.genome, h.key, score, h.p_bind, params, h.tree.nodes)
+            pending.clear()
+        return [h.cand if isinstance(h, _Pending) else h for h in handles]
+
+    def feasible(make) -> Candidate | _Pending:
         for _ in range(20):
             c = evaluate(make())
             if c.p_bind >= KEEP:
                 return c
         return c
 
-    def immigrant() -> Candidate:
+    def immigrant() -> Candidate | _Pending:
         return feasible(lambda: random_genome(rng, vocab, columns=columns, families=families))
 
     def ranked(cands) -> list[Candidate]:
         """Kept candidates, one per distinct expression, best first."""
         return sorted({c.expr: c for c in cands if c.p_bind >= KEEP}.values(), key=lambda c: -c.r2_cv)
 
-    pop = [immigrant() for _ in range(config.pop_size)]
+    pop = resolve([immigrant() for _ in range(config.pop_size)])
     history: list[float] = []
     best = max(pop, key=lambda c: c.r2_cv)
     polished: set[str] = set()
     for _ in range(config.n_generations):
         kept = ranked(pop)
+        found = []
         for top in [c for c in kept if c.expr not in polished][: config.local_search_top]:
             polished.add(top.expr)
-            kept.extend(evaluate(nb) for nb in neighbors(top.genome, columns, families,
-                                                          config.local_search_max, rng))
-        kept = ranked(kept)
+            found.extend(evaluate(nb) for nb in neighbors(top.genome, columns, families,
+                                                         config.local_search_max, rng))
+        kept = ranked(kept + resolve(found))  # children's parents include the local-search results
         elites = kept[: config.elite] or pop[: config.elite]
-        children: list[Candidate] = []
+        children = []
         while len(children) < config.pop_size - len(elites) - config.n_immigrants:
             a = elites[int(rng.integers(len(elites)))]
             mates = [c for c in elites if c.genome.spine == a.genome.spine and c is not a]
@@ -225,7 +340,7 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
                 children.append(feasible(lambda: mutate(a.genome, rng, vocab, columns, families,
                                                          config.max_unary)))
         immigrants = [immigrant() for _ in range(config.n_immigrants)]
-        pop = elites + children + immigrants
+        pop = elites + resolve(children + immigrants)
         gen_best = max(pop, key=lambda c: c.r2_cv)
         if gen_best.r2_cv > best.r2_cv:
             best = gen_best
