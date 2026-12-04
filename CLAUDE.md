@@ -18,6 +18,7 @@ uv run python scripts/run_synthetic_experiment.py --rounds 2 --generations 30 --
 scripts/sherlock submit synthetic --generations 30         # Sherlock: push, snapshot, sbatch; returns at once, job runs headless
 scripts/sherlock status | log [RUN] | fetch [RUN]          # one squeue+sacct / tail a run's output / copy a run back
 scripts/sherlock push | setup | secrets                    # code to Sherlock / image + .venv + fast suite in a job / .env (600)
+.venv/bin/python scripts/summarize_synthetic.py results/sherlock/RUN...  # per-seed table + verdict (rules v1, v2)
 ```
 
 `/eval` wraps `scripts/eval`. Every mode keeps `-W error::RuntimeWarning`; full output lands in `results/evals/`
