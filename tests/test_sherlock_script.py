@@ -1,0 +1,328 @@
+"""scripts/sherlock, the one command for running jobs on Sherlock (docs/superpowers/specs/2026-12-03-sherlock-runs-design.md).
+
+Every test runs the real script in local mode (SHERLOCK_LOCAL=1): the "remote" project, work and secrets locations are
+temp dirs, and fake sbatch/squeue/sacct on PATH record how they were called.
+"""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPT = REPO / "scripts" / "sherlock"
+NEVER_SENT = [".env", "f251988.pdf", "data", "results", "external", ".venv", ".superpowers", ".pytest_cache"]
+
+FAKE_SBATCH = """#!/usr/bin/env bash
+printf '%s\\n' "$@" > "$FAKE_LOG/sbatch-$$-$RANDOM.args"
+for a in "$@"; do [ "$a" = --parsable ] && { echo 4242; exit 0; }; done
+echo "Submitted batch job 4242"
+"""
+FAKE_QUERY = """#!/usr/bin/env bash
+echo "$(basename "$0") $*" >> "$FAKE_LOG/queries"
+echo "FAKE-$(basename "$0" | tr a-z A-Z) $*"
+"""
+
+
+class Sherlock:
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.project = tmp_path / "remote" / "project"
+        self.work = tmp_path / "remote" / "work"
+        self.secrets = tmp_path / "remote" / "home" / ".config" / "theory_induction" / "env"
+        self.fetched = tmp_path / "fetched"
+        self.calls = tmp_path / "calls"
+        self.calls.mkdir()
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        for name, body in [("sbatch", FAKE_SBATCH), ("squeue", FAKE_QUERY), ("sacct", FAKE_QUERY)]:
+            (bin_dir / name).write_text(body)
+            (bin_dir / name).chmod(0o755)
+        self.env = {**os.environ, "SHERLOCK_LOCAL": "1", "SHERLOCK_ROOT": str(self.project),
+                    "SHERLOCK_WORK": str(self.work), "SHERLOCK_SECRETS": str(self.secrets),
+                    "SHERLOCK_FETCH_DIR": str(self.fetched), "FAKE_LOG": str(self.calls),
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+    def run(self, *args, script=SCRIPT, env=None):
+        return subprocess.run([str(script), *args], cwd=REPO, env={**self.env, **(env or {})},
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+
+    def sbatch_calls(self):
+        return [p.read_text().splitlines() for p in sorted(self.calls.glob("sbatch-*.args"))]
+
+    def submitted(self, r):
+        """(run_id, run_dir) from a successful submit's output."""
+        assert r.returncode == 0, r.stdout + r.stderr
+        m = re.search(r"run (\S+) job (\d+)", r.stdout)
+        assert m, r.stdout
+        assert m.group(2) == "4242"
+        return m.group(1), self.work / "runs" / m.group(1)
+
+
+@pytest.fixture
+def sh(tmp_path):
+    return Sherlock(tmp_path)
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def split_call(call, script_path):
+    """sbatch argv -> ({option: value}, job args after the script)."""
+    i = call.index(str(script_path))
+    opts, before = {}, call[:i]
+    j = 0
+    while j < len(before):
+        a = before[j]
+        if a.startswith("--") and "=" in a:
+            k, v = a.split("=", 1)
+            opts[k] = v
+        elif a.startswith("-") and j + 1 < len(before) and not before[j + 1].startswith("-"):
+            opts[a] = before[j + 1]
+            j += 1
+        else:
+            opts[a] = None
+        j += 1
+    return opts, call[i + 1:]
+
+
+def assert_nothing_secret(root):
+    for name in NEVER_SENT:
+        assert not (root / name).exists(), f"{name} was sent to {root}"
+    assert not list(root.rglob("__pycache__")), "__pycache__ was sent"
+
+
+# ---- push ----
+
+def test_push_sends_code_and_git(sh):
+    r = sh.run("push")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for rel in ["src/theory_induction/search.py", "scripts/sherlock", "scripts/eval", "jobs/synthetic.sbatch",
+                "pyproject.toml", "uv.lock", ".git/HEAD"]:
+        assert (sh.project / rel).exists(), rel
+    assert git(sh.project, "rev-parse", "HEAD") == git(REPO, "rev-parse", "HEAD")
+
+
+def test_push_never_sends_secrets_or_data(sh):
+    r = sh.run("push")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert_nothing_secret(sh.project)
+
+
+@pytest.fixture
+def fake_repo(tmp_path):
+    """A repo with every kind of file push must hold back, and no .gitignore to lean on."""
+    repo = tmp_path / "fake"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy2(SCRIPT, repo / "scripts" / "sherlock")
+    files = {
+        ".env": "OPEN_ROUTER_KEY=sk-test-secret-123\n",
+        "f251988.pdf": "%PDF unreleased",
+        "data/raw/ibes.parquet": "raw",
+        "results/r.json": "{}",
+        "external/zzl/a.py": "x = 1\n",
+        ".venv/bin/python": "",
+        ".superpowers/sdd/progress.md": "",
+        ".pytest_cache/v": "",
+        "src/pkg/__pycache__/m.cpython-312.pyc": "",
+        "src/pkg/m.py": "x = 1\n",
+        "notes with spaces.md": "kept\n",
+    }
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    git(repo, "init", "-q")
+    return repo
+
+
+def test_push_excludes_secrets_without_gitignore(sh, fake_repo):
+    r = sh.run("push", script=fake_repo / "scripts" / "sherlock")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (sh.project / "src" / "pkg" / "m.py").exists()
+    assert (sh.project / "notes with spaces.md").read_text() == "kept\n"
+    assert_nothing_secret(sh.project)
+
+
+def test_push_keeps_remote_data_venv_results_and_removes_stale_code(sh):
+    keep = ["data/raw/ibes.parquet", ".venv/bin/marker", "results/keep.json"]
+    stale = sh.project / "src" / "theory_induction" / "stale_module.py"
+    for rel in keep:
+        (sh.project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (sh.project / rel).write_text("precious")
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("old = 1\n")
+    r = sh.run("push")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for rel in keep:
+        assert (sh.project / rel).read_text() == "precious", rel
+    assert not stale.exists()
+
+
+# ---- submit ----
+
+def test_submit_creates_run_dir_and_calls_sbatch(sh):
+    run_id, run_dir = sh.submitted(sh.run("submit", "synthetic", "--generations", "5"))
+    assert re.fullmatch(r"\d{8}-\d{6}-synthetic-\S+", run_id), run_id
+    assert (sh.project / "src" / "theory_induction" / "search.py").exists(), "submit pushes first"
+    assert (run_dir / "job.sbatch").read_text() == (REPO / "jobs" / "synthetic.sbatch").read_text()
+    assert (run_dir / "code" / "src" / "theory_induction" / "search.py").exists()
+    assert_nothing_secret(run_dir / "code")
+    assert not (run_dir / "code" / ".git").exists()
+
+    calls = sh.sbatch_calls()
+    assert len(calls) == 1
+    opts, job_args = split_call(calls[0], run_dir / "job.sbatch")
+    assert job_args == ["--generations", "5"]
+    output = opts.get("--output") or opts.get("-o")
+    assert output and output.startswith(str(run_dir)), opts
+    export = opts.get("--export") or ""
+    for item in [f"RUN_DIR={run_dir}", f"PROJECT={sh.project}", f"WORK={sh.work}"]:
+        assert item in export.split(","), export
+
+
+def test_submit_meta_records_commit_and_dirty_state(sh):
+    run_id, run_dir = sh.submitted(sh.run("submit", "synthetic", "--generations", "5"))
+    meta = json.loads((run_dir / "meta.json").read_text())
+    assert meta["run_id"] == run_id
+    assert meta["job"] == "synthetic"
+    assert meta["args"] == ["--generations", "5"]
+    assert str(meta["job_id"]) == "4242"
+    assert meta["commit"] == git(REPO, "rev-parse", "HEAD")
+    dirty = bool(git(REPO, "status", "--porcelain"))
+    assert meta["dirty"] is dirty
+    diff = run_dir / "code.diff"
+    assert diff.exists()
+    if dirty:
+        assert diff.read_text().strip()
+
+
+def test_submit_snapshot_is_independent_of_later_push(sh):
+    _, run_dir = sh.submitted(sh.run("submit", "synthetic"))
+    pushed = sh.project / "src" / "theory_induction" / "search.py"
+    pushed.write_text("# a later push changed this\n")
+    snap = run_dir / "code" / "src" / "theory_induction" / "search.py"
+    assert snap.read_text() == (REPO / "src" / "theory_induction" / "search.py").read_text()
+    template = (REPO / "jobs" / "synthetic.sbatch").read_text()
+    assert "$RUN_DIR/code" in template or "${RUN_DIR}/code" in template, "the job must run the snapshot"
+
+
+def test_submit_forwards_sbatch_options(sh):
+    r = sh.run("submit", "--array", "0-3", "--time", "01:00:00", "--wait", "synthetic", "--generations", "5")
+    _, run_dir = sh.submitted(r)
+    opts, job_args = split_call(sh.sbatch_calls()[0], run_dir / "job.sbatch")
+    assert opts.get("--array") == "0-3"
+    assert opts.get("--time") == "01:00:00"
+    assert "--wait" in opts
+    assert job_args == ["--generations", "5"]
+    meta = json.loads((run_dir / "meta.json").read_text())
+    assert meta["sbatch_opts"] == ["--array", "0-3", "--time", "01:00:00", "--wait"]
+
+
+def test_submit_unknown_job_submits_nothing(sh):
+    r = sh.run("submit", "nope", "--x", "1")
+    assert r.returncode == 2
+    out = r.stdout + r.stderr
+    assert "synthetic" in out and "setup" in out, out
+    assert sh.sbatch_calls() == []
+    assert not (sh.work / "runs").exists() or not any((sh.work / "runs").iterdir())
+
+
+def test_run_ids_do_not_collide(sh):
+    first, d1 = sh.submitted(sh.run("submit", "synthetic"))
+    second, d2 = sh.submitted(sh.run("submit", "synthetic"))
+    assert first != second and d1.is_dir() and d2.is_dir()
+
+
+def test_setup_submits_setup_job(sh):
+    run_id, run_dir = sh.submitted(sh.run("setup"))
+    assert "-setup-" in run_id
+    assert (run_dir / "job.sbatch").read_text() == (REPO / "jobs" / "setup.sbatch").read_text()
+    assert len(sh.sbatch_calls()) == 1
+
+
+def test_every_job_template_sets_time_and_partition():
+    templates = sorted((REPO / "jobs").glob("*.sbatch"))
+    assert {t.stem for t in templates} >= {"setup", "synthetic"}
+    for t in templates:
+        directives = " ".join(l for l in t.read_text().splitlines() if l.startswith("#SBATCH"))
+        assert re.search(r"(^|\s)(-t|--time)[ =]\S", directives), f"{t.name}: no time limit"
+        assert re.search(r"(^|\s)(-p|--partition)[ =]\S", directives), f"{t.name}: no partition"
+        mail = re.search(r"--mail-type[ =](\S+)", directives)
+        assert mail and {"END", "FAIL"} <= set(mail.group(1).split(",")), f"{t.name}: no END,FAIL mail"
+        assert "_env.sh" in t.read_text(), f"{t.name}: must use the contained-env prologue"
+    prologue = (REPO / "jobs" / "_env.sh").read_text()
+    for needle in ["ml purge", ".venv/bin/activate", "UV_PYTHON_DOWNLOADS=never", "UV_CACHE_DIR"]:
+        assert needle in prologue, needle
+
+
+# ---- status, log, fetch ----
+
+def test_status_runs_squeue_and_sacct_once(sh):
+    r = sh.run("status")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "FAKE-SQUEUE" in r.stdout and "FAKE-SACCT" in r.stdout
+    queries = (sh.calls / "queries").read_text().splitlines()
+    assert sorted(q.split()[0] for q in queries) == ["sacct", "squeue"]
+    assert "--me" in next(q for q in queries if q.startswith("squeue")).split()
+
+
+def write_out(run_dir, name, lines):
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / name).write_text("".join(f"{l}\n" for l in lines))
+
+
+def test_log_tails_newest_run(sh):
+    runs = sh.work / "runs"
+    newer, older = runs / "20261203-000000-synthetic-b", runs / "20261201-000000-synthetic-a"
+    write_out(newer, "slurm-2_0.out", [f"line {i}" for i in range(30)])  # created first: newest by name, not mtime
+    write_out(newer, "slurm-2_1.out", ["second task"])
+    write_out(older, "slurm-1_0.out", [f"old {i}" for i in range(30)])
+    r = sh.run("log")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "line 29" in r.stdout and "line 10" in r.stdout and "line 9\n" not in r.stdout
+    assert "second task" in r.stdout and "slurm-2_0.out" in r.stdout and "slurm-2_1.out" in r.stdout
+    assert "old" not in r.stdout
+    assert "old 29" in sh.run("log", older.name).stdout
+
+
+def test_fetch_skips_code_and_big_files(sh):
+    run_dir = sh.work / "runs" / "20261203-000000-synthetic-x"
+    write_out(run_dir, "meta.json", ["{}"])
+    write_out(run_dir, "slurm-1_0.out", ["done"])
+    write_out(run_dir / "out", "report.json", ["{}"])
+    write_out(run_dir / "code" / "src", "x.py", ["x = 1"])
+    with open(run_dir / "out" / "big.bin", "wb") as f:
+        f.truncate(101 * 1024 * 1024)
+    r = sh.run("fetch", run_dir.name)
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = sh.fetched / run_dir.name
+    for rel in ["meta.json", "slurm-1_0.out", "out/report.json"]:
+        assert (got / rel).exists(), rel
+    assert not (got / "code").exists()
+    assert not (got / "out" / "big.bin").exists()
+    assert "big.bin" in r.stdout + r.stderr, "say what was skipped"
+
+
+# ---- secrets, connection ----
+
+def test_secrets_mode_600_and_never_printed(sh, fake_repo):
+    r = sh.run("secrets", script=fake_repo / "scripts" / "sherlock")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sh.secrets.read_text() == (fake_repo / ".env").read_text()
+    assert stat.S_IMODE(sh.secrets.stat().st_mode) == 0o600
+    assert stat.S_IMODE(sh.secrets.parent.stat().st_mode) & 0o077 == 0
+    assert "sk-test-secret-123" not in r.stdout + r.stderr
+
+
+def test_missing_ssh_master_gives_clear_error(sh):
+    env = {k: v for k, v in sh.env.items() if k != "SHERLOCK_LOCAL"}
+    env["SHERLOCK_HOST"] = "ti-test-no-such-host"
+    r = subprocess.run([str(SCRIPT), "status"], cwd=REPO, env=env, capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=30)
+    assert r.returncode == 3
+    assert "ssh -fN" in r.stdout + r.stderr
