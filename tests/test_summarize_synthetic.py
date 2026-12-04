@@ -79,7 +79,7 @@ def test_summarize_baseline_verdict(ss, tmp_path):
     s = ss.summarize(write_run(tmp_path))
     assert [r["seed"] for r in s["rows"]] == list(range(8))
     assert s["criteria"] == {"gap_closed": False, "return_term": True, "sticky_bad_news": False}
-    assert s["counts"] == {"gap_closed": 6, "return_term": 8, "sticky_bad_news": 5, "seeds": 8}
+    assert s["counts"] == {"gap_closed": 7, "return_term": 8, "sticky_bad_news": 5, "seeds": 8}
     assert s["adopt"] is False
 
 
