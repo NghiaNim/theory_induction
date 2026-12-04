@@ -212,15 +212,25 @@ def test_submit_snapshot_is_independent_of_later_push(sh):
 
 
 def test_submit_forwards_sbatch_options(sh):
-    r = sh.run("submit", "--array", "0-3", "--time", "01:00:00", "--wait", "synthetic", "--generations", "5")
+    r = sh.run("submit", "--array", "0-3", "--time", "01:00:00", "--dependency", "afterok:99", "synthetic",
+               "--generations", "5")
     _, run_dir = sh.submitted(r)
     opts, job_args = split_call(sh.sbatch_calls()[0], run_dir / "job.sbatch")
     assert opts.get("--array") == "0-3"
     assert opts.get("--time") == "01:00:00"
-    assert "--wait" in opts
+    assert opts.get("--dependency") == "afterok:99"
     assert job_args == ["--generations", "5"]
     meta = json.loads((run_dir / "meta.json").read_text())
-    assert meta["sbatch_opts"] == ["--array", "0-3", "--time", "01:00:00", "--wait"]
+    assert meta["sbatch_opts"] == ["--array", "0-3", "--time", "01:00:00", "--dependency", "afterok:99"]
+
+
+@pytest.mark.parametrize("wait", ["--wait", "-W"])
+def test_submit_refuses_to_wait_on_the_laptop(sh, wait):
+    """Jobs must never depend on the laptop staying open: no sbatch --wait; chain stages with --dependency."""
+    r = sh.run("submit", wait, "synthetic")
+    assert r.returncode == 2
+    assert "--dependency" in r.stdout + r.stderr
+    assert sh.sbatch_calls() == []
 
 
 def test_submit_unknown_job_submits_nothing(sh):
