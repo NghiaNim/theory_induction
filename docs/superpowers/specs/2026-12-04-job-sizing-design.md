@@ -8,14 +8,19 @@ Pick cores, time limit and memory for each Sherlock job from measurements instea
 cores, short or many-task runs get few, and limits are neither too tight (killed jobs) nor wasteful. Every run records
 its estimate next to what it actually took, so the model is recalibrated from real runs.
 
-## Model (from the core sweep in `docs/replication/decisions.md`, "Cluster performance")
+## Model (from the measurements in `docs/replication/decisions.md`, "Cluster performance")
 
-Wall time on `c` cores: `T(c) = S + P / c`, with `S` the part no core count shortens (final scoring, panel build,
-worker start-up) and `P` the parallel search work. For the synthetic job:
-`P = rounds x restarts x (pop + generations x fits_per_generation) x seconds_per_fit`, with
-`fits_per_generation` and `seconds_per_fit` measured per vocabulary and CPU type (now: about 108 fits per
-generation on the full vocabulary, 25-35 ms each). `S` is measured (83 s today; it should drop once the final
-scoring runs in parallel). Efficiency `E(c) = T(1) / (c T(c))`. Memory: 1.5 GB + 0.35 GB per worker.
+Wall time on `c` cores: `T(c) = panel + scoring(c) + search_1 / speedup(c)`.
+- `search_1`, the one-core search time, is `rounds x restarts x (pop + generations x fits_per_generation) x
+  seconds_per_fit`. On the full vocabulary that is about 108 fits per generation at 25-35 ms each; both numbers are
+  measured per vocabulary and CPU type.
+- `speedup(c)` is the measured search scaling: 3.4x at 4 workers and 5.2x at 8. At 16 workers on 16 cores it falls
+  to 3.9x, because workers wait for a core.
+- `scoring(c)`, the final fold-5 fits, is about 55 s on one core and about 45 s with workers. It is bounded by the
+  slowest single fit.
+- `panel` is about 2 s.
+
+Efficiency is `E(c) = T(1) / (c T(c))`. Memory is 1.5 GB + 0.35 GB per worker.
 
 ## Policy (the choices to approve)
 
@@ -35,7 +40,7 @@ scoring runs in parallel). Efficiency `E(c) = T(1) / (c T(c))`. Memory: 1.5 GB +
 
 ## Evals (before code)
 
-- Plans for the measured cases match the policy: the 30-generation job gets 2-4 cores; 500 x 3 gets at least 8;
+- Plans for the measured cases match the policy: the 30-generation job gets 2-4 cores; 500 x 3 gets 8;
   an 8-task array with 160 free cores gets the finish-time-minimizing `c`.
 - Limits follow the formulas.
 - `meta.json` carries the estimate.
