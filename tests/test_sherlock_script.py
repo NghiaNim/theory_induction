@@ -224,6 +224,13 @@ def test_submit_forwards_sbatch_options(sh):
     assert meta["sbatch_opts"] == ["--array", "0-3", "--time", "01:00:00", "--dependency", "afterok:99"]
 
 
+def test_submit_mails_the_submitting_user(sh):
+    """END/FAIL mail goes to <Sherlock username>@stanford.edu, resolved on Sherlock: no address in the public repo."""
+    _, run_dir = sh.submitted(sh.run("submit", "synthetic"))
+    opts, _ = split_call(sh.sbatch_calls()[0], run_dir / "job.sbatch")
+    assert opts.get("--mail-user") == f"{os.environ['USER']}@stanford.edu", opts
+
+
 @pytest.mark.parametrize("wait", ["--wait", "-W"])
 def test_submit_refuses_to_wait_on_the_laptop(sh, wait):
     """Jobs must never depend on the laptop staying open: no sbatch --wait; chain stages with --dependency."""
