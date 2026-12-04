@@ -72,7 +72,12 @@ rescued seed 3's late gains (last gain at generation 415) but not seed 7's early
 **Rule v2, fixed 2026-12-04 after reading arms A and B, before reading arm C:** as v1, but the gate's first argument
 may wrap the surprise column in any chain of `dead(` and `sign(` (not `abs(`, which discards the sign that makes it
 bad news). v1 verdicts above stand. Arm C (500 × 3) is scored under v2; because v2 was informed by arm B, 200 × 3 is
-re-run on fresh seeds 8–15 and adopted only if that run passes v2. Outcome: _pending_.
+re-run on fresh seeds 8–15 and adopted only if that run passes v2.
+
+**Arm C, 500 × 3 (run `20261203-231208-synthetic-N1hHf8`), first read under v2: adopt** (gap ≥ 0.95 8/8, return
+8/8, sticky 8/8; v1: no, sticky 4/8). Each seed took 2.1–2.7 h on one core. So 500 generations × 3 restarts is
+the adopted search budget for real data; 200 × 3 (about half the cost) replaces it only if the fresh-seed re-run
+(seeds 8–15) passes v2. Still expected under any budget: near-constant extra factors (units-only gate).
 
 ## Cluster performance (measured on Sherlock, 2026-12-04)
 
