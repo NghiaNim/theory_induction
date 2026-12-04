@@ -25,7 +25,7 @@
       "vocab": {
         "full": {
           "fixed_s": 83.8,
-          "seconds_per_generation": 3.0331,
+          "seconds_per_generation": 3.0332,
           "runs": 57,
           "calibrated": "2026-12-04"
         }
