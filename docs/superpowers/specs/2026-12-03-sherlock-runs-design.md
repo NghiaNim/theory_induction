@@ -11,7 +11,7 @@ contained: nothing outside the project's own directories, nothing in the group's
 ## Facts this rests on (checked 2026-12-03)
 
 - Compute nodes reach OpenRouter, PyPI, GitHub and WRDS Postgres (port 9737): test job 54609247 on `tdesilva`.
-  Their public IP (171.67.99.173) differs from the login node's (171.67.99.160), so WRDS may ask for a new Duo push.
+  Their public IP differs from the login node's, so WRDS may ask for a new Duo push.
 - **Sherlock runs CentOS 7.9 (glibc 2.17).** Every locked wheel needs glibc ≥ 2.24 (numpy 2.5.5 manylinux_2_27,
   pandas 3.1.2 _2_24, scipy/sklearn _2_27, pyarrow _2_28), so no venv built on the host works: job 54612616 fell
   back to compiling numpy and failed (`no such instruction: endbr64`). Modules `python/3.12.1`, `uv/0.10.8` exist but
