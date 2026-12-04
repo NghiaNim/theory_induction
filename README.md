@@ -12,10 +12,25 @@ Replication of Ma, Mullainathan & Rambachan (Nov 2026), *Machine Learning as a T
 ## Setup
 
 ```bash
-uv sync                      # Python 3.12 environment from pyproject.toml
-uv run pytest -m "not slow"  # fast suite (~15 s)
-uv run pytest -m slow        # search-recovery and multi-round tests (~11 min)
+uv sync                      # Python 3.12 environment from pyproject.toml, in .venv
+scripts/eval                 # fast suite (~20 s); summary on screen, full log in results/evals/
+scripts/eval slow            # search-recovery and multi-round tests (~11 min)
 ```
+
+## Running on Sherlock
+
+Heavy runs and the WRDS data live on Stanford's Sherlock cluster. Open one SSH connection yourself
+(`ssh -fN sherlock`, password + Duo; host alias with `ControlMaster` in `~/.ssh/config`), then:
+
+```bash
+scripts/sherlock setup                                        # build .venv on Sherlock and run the fast suite there
+scripts/sherlock submit --array 0-7 synthetic --generations 200  # options before the job name go to sbatch
+scripts/sherlock status                                       # squeue + recent sacct
+scripts/sherlock fetch                                        # newest run -> results/sherlock/<run>/
+```
+
+Each run gets its own directory on `$GROUP_SCRATCH` with a snapshot of the code, the commit and uncommitted diff, and
+package versions. Design: [`docs/superpowers/specs/2026-12-03-sherlock-runs-design.md`](docs/superpowers/specs/2026-12-03-sherlock-runs-design.md).
 
 ## Synthetic experiment (no data or API key needed)
 

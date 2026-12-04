@@ -15,10 +15,19 @@ scripts/eval                              # fast suite (-m "not slow"), ~20 s, m
 scripts/eval slow                         # search recovery + multi-round experiment, ~11 min: run in the background
 scripts/eval tests/test_fit.py::test_x    # just these evals; any pytest args. `fast ARGS` / `slow ARGS` narrow a suite
 uv run python scripts/run_synthetic_experiment.py --rounds 2 --generations 30 --restarts 2
+scripts/sherlock submit synthetic --generations 30         # Sherlock: push, snapshot, sbatch; returns at once, job runs headless
+scripts/sherlock status | log [RUN] | fetch [RUN]          # one squeue+sacct / tail a run's output / copy a run back
+scripts/sherlock push | setup | secrets                    # code to Sherlock / image + .venv + fast suite in a job / .env (600)
 ```
 
 `/eval` wraps `scripts/eval`. Every mode keeps `-W error::RuntimeWarning`; full output lands in `results/evals/`
 and the summary names the log. Don't call `uv run pytest` directly.
+
+**Sherlock** (heavy runs, WRDS data, LLM runs at scale): `/sherlock` wraps `scripts/sherlock`; layout, persistence and
+containment in `docs/superpowers/specs/2026-12-03-sherlock-runs-design.md`. Sherlock is CentOS 7 (glibc 2.17): Python
+runs only inside the digest-pinned Apptainer image (`jobs/_env.sh`), never on the host's modules. Read `/etc/agents/AGENTS.md` on Sherlock
+every session; it binds agents (jobs not login nodes, no polling loops, no purge workarounds). Needs the user's
+`ssh -fN sherlock` connection to submit; jobs never depend on the laptop (no `--wait`; chain with `--dependency`).
 
 ## Eval layers (use the cheapest one that can fail)
 

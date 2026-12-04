@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# Run jobs on Sherlock: push the code, submit contained runs, check on them, bring results back.
+# Spec: docs/superpowers/specs/2026-12-03-sherlock-runs-design.md (plan: docs/superpowers/plans/2026-12-03-sherlock-runs.md)
+#
+#   scripts/sherlock push                         rsync the repo (with .git) to the project dir on Sherlock
+#   scripts/sherlock setup [SBATCH_OPTS...]       = submit [SBATCH_OPTS...] setup (uv sync + fast suite in a job)
+#   scripts/sherlock submit [SBATCH_OPTS...] JOB [JOB_ARGS...]
+#                                                 push, snapshot the code into a new run dir, sbatch jobs/JOB.sbatch
+#   scripts/sherlock status                       one squeue --me and one sacct of recent jobs
+#   scripts/sherlock log [RUN]                    last 20 lines of each *.out in a run dir (default: newest run)
+#   scripts/sherlock fetch [RUN]                  a run dir minus code/ and files > 100 MB -> results/sherlock/RUN/
+#   scripts/sherlock secrets                      .env -> the secrets file on Sherlock (mode 600), over stdin
+#
+# Options before JOB go to sbatch (--array 0-7, --time 08:00:00, --dependency afterok:<id>). --wait/-W are refused:
+# jobs never depend on the laptop staying open. A run is WORK/runs/<YYYYmmdd-HHMMSS>-<JOB>-<unique>/ holding code/
+# (the snapshot the job runs), job.sbatch, meta.json, code.diff and Slurm's output; mail on END/FAIL goes to
+# $USER@stanford.edu, with $USER resolved where sbatch runs.
+# Never sent: .env, f251988.pdf, data/, results/, external/, .venv/, .superpowers/, caches, and whatever git ignores.
+# push sends each top-level entry separately, so its --delete acts only inside them: Sherlock's data/, results/,
+# .venv/ and .image/ are never in its reach (a top-level entry removed here stays there).
+#
+# Exit: 0 ok, 1 failure, 2 usage error (unknown command or job, --wait), 3 no SSH connection (run `ssh -fN sherlock`
+# in your own terminal; this script never triggers a password or Duo prompt).
+# Env: SHERLOCK_HOST (ssh alias, default sherlock). SHERLOCK_ROOT, SHERLOCK_WORK, SHERLOCK_SECRETS override the
+# project dir ($GROUP_HOME/projects/theory_induction), work dir ($GROUP_SCRATCH/theory_induction) and secrets file
+# ($HOME/.config/theory_induction/env), otherwise resolved on Sherlock. SHERLOCK_FETCH_DIR (default results/sherlock).
+# SHERLOCK_LOCAL=1 (tests): every "remote" step runs on this machine, with sbatch/squeue/sacct from PATH.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+host="${SHERLOCK_HOST:-sherlock}"
+local_mode=""
+case "${SHERLOCK_LOCAL:-}" in ''|0) ;; *) local_mode=1 ;; esac
+fetch_dir="${SHERLOCK_FETCH_DIR:-$root/results/sherlock}"
+max_fetch=104857600  # bytes (100 MiB): fetch skips bigger files
+ssh_opts=(-o BatchMode=yes -o ConnectTimeout=20)  # BatchMode: fail instead of asking for a password or Duo
+# Never sent, whatever .gitignore says: top-level names (dropped from push, never deleted there) ...
+never_top=(data results external .venv .image .superpowers)
+# ... and names excluded at any depth.
+never_any=(.env '.env.*' f251988.pdf __pycache__ .pytest_cache '*.pyc' .DS_Store)
+
+die() { echo "sherlock: $*" >&2; exit 1; }
+usage() { sed -n '5,/^#$/{s/^# \{0,1\}//;p;}' "$0" | sed '$d'; }
+# Single-quote a string for bash.
+q() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }
+# JSON string and list literals.
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/\\t}; s=${s//$'\n'/\\n}; s=${s//$'\r'/\\r}
+  printf '"%s"' "$s"
+}
+json_list() {
+  local out="" a
+  for a in "$@"; do out="$out${out:+, }$(json_str "$a")"; done
+  printf '[%s]' "$out"
+}
+
+# Run a bash command on Sherlock in a login shell (for $GROUP_HOME, $GROUP_SCRATCH, ml), or here in local mode.
+remote_stdin() {
+  if [ -n "$local_mode" ]; then bash -c "$1"; else ssh "${ssh_opts[@]}" "$host" "bash -lc $(q "$1")"; fi
+}
+remote() { remote_stdin "$1" </dev/null; }
+# rsync path for a "remote" location.
+target() { if [ -n "$local_mode" ]; then printf '%s' "$1"; else printf '%s:%s' "$host" "$1"; fi; }
+rsync_cmd() {
+  if [ -n "$local_mode" ]; then rsync "$@"; else rsync -e "ssh ${ssh_opts[*]}" "$@"; fi
+}
+
+# Use the user's ControlMaster connection; never open a new one (that would ask for a password and Duo).
+need_connection() {
+  [ -n "$local_mode" ] && return 0
+  ssh -O check "$host" >/dev/null 2>&1 && return 0
+  echo "sherlock: no SSH connection to '$host'. In your own terminal run (password + Duo), then retry:" >&2
+  echo "    ssh -fN $host" >&2
+  exit 3
+}
+
+# Sets project, work, secrets: the override if given, else resolved on Sherlock (one ssh call).
+resolve_paths() {
+  project="${SHERLOCK_ROOT:-}" work="${SHERLOCK_WORK:-}" secrets="${SHERLOCK_SECRETS:-}"
+  if [ -z "$project" ] || [ -z "$work" ] || [ -z "$secrets" ]; then
+    local d
+    # shellcheck disable=SC2016  # expanded on Sherlock
+    d="$(remote 'printf "%s\n" "${GROUP_HOME:?}/projects/theory_induction" "${GROUP_SCRATCH:?}/theory_induction" "${HOME:?}/.config/theory_induction/env"' | tail -n 3)"
+    [ "$(printf '%s\n' "$d" | grep -c '^/')" = 3 ] ||
+      die "could not resolve \$GROUP_HOME, \$GROUP_SCRATCH, \$HOME on $host; set SHERLOCK_ROOT, SHERLOCK_WORK, SHERLOCK_SECRETS"
+    [ -n "$project" ] || project="$(printf '%s\n' "$d" | sed -n 1p)"
+    [ -n "$work" ] || work="$(printf '%s\n' "$d" | sed -n 2p)"
+    [ -n "$secrets" ] || secrets="$(printf '%s\n' "$d" | sed -n 3p)"
+  fi
+  local p
+  for p in "$project" "$work" "$secrets"; do
+    case "$p" in /*) ;; *) die "not an absolute path: '$p'" ;; esac
+    # GNU rsync 3.1 on Sherlock word-splits remote paths.
+    if [ -z "$local_mode" ]; then case "$p" in *[[:space:]]*) die "remote paths must not contain spaces: '$p'" ;; esac; fi
+  done
+}
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/sherlock.XXXXXX")" || die "mktemp failed"
+trap 'rm -rf "$tmp"' EXIT
+
+# Writes $tmp/rules (rsync excludes: never_any everywhere, plus what git ignores below the top level) and sets
+# sources (top-level entries to send). $1 = no-git: leave out .git (run snapshots).
+collect_sources() {
+  local p name pat skip ignored_top=()
+  : >"$tmp/rules"
+  for pat in "${never_any[@]}"; do printf -- '- %s\n' "$pat" >>"$tmp/rules"; done
+  while IFS= read -r -d '' p; do
+    p="${p%/}"
+    case "$p" in
+      *$'\n'*) ;;
+      */*) p=${p//\\/\\\\}; p=${p//\*/\\*}; p=${p//\?/\\?}; p=${p//\[/\\[}
+           printf -- '- /%s\n' "$p" >>"$tmp/rules" ;;
+      *) ignored_top+=("$p") ;;
+    esac
+  done < <(git -C "$root" ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null)
+
+  sources=()
+  shopt -s dotglob nullglob
+  for p in "$root"/*; do
+    name="${p##*/}" skip=""
+    [ "${1:-}" = no-git ] && [ "$name" = .git ] && skip=1
+    for pat in "${never_top[@]}" ${ignored_top[@]+"${ignored_top[@]}"}; do [ "$name" = "$pat" ] && skip=1; done
+    # shellcheck disable=SC2254  # never_any holds glob patterns
+    for pat in "${never_any[@]}"; do case "$name" in $pat) skip=1 ;; esac; done
+    [ -n "$skip" ] || sources+=("$name")
+  done
+  shopt -u dotglob nullglob
+  [ ${#sources[@]} -gt 0 ] || die "nothing to send from $root"
+}
+
+# rsync the collected sources into DIR/ ("remote"); extra rsync options follow DIR.
+send_sources() {
+  local dir=$1; shift
+  (cd "$root" && rsync_cmd -a "$@" --exclude-from="$tmp/rules" -- "${sources[@]}" "$(target "$dir")/")
+}
+
+cmd_push() {
+  remote "mkdir -p $(q "$project")" || die "cannot create $project on $host"
+  collect_sources
+  send_sources "$project" --delete || die "push to $(target "$project") failed"
+  echo "pushed $root -> $(target "$project")"
+}
+
+list_jobs() {
+  local f n out=""
+  for f in "$root"/jobs/*.sbatch; do
+    [ -f "$f" ] || continue
+    n="${f##*/}"; n="${n%.sbatch}"
+    case "$n" in _*) ;; *) out="$out${out:+ }$n" ;; esac
+  done
+  printf '%s' "$out"
+}
+
+# sbatch options that take no value (all others take the next word unless written --opt=value or -Xvalue).
+sbatch_flag() {
+  case "$1" in
+    --parsable|--hold|-H|--test-only|--requeue|--no-requeue|--overcommit|-O|--contiguous|--quiet|-Q|--verbose|-v|\
+    --oversubscribe|-s|--exclusive|--no-kill|-k|--spread-job|--use-min-nodes|--reboot|--ignore-pbs|--get-user-env|\
+    --nice|--propagate|--help|-h|--usage|--version|-V) return 0 ;;
+  esac
+  return 1
+}
+
+# Parse [SBATCH_OPTS...] JOB [JOB_ARGS...] into opts, job, args; refuse --wait and unknown jobs (exit 2).
+parse_submit() {
+  opts=() job="" args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --wait|-W)
+        echo "sherlock: submit refuses $1: jobs must never depend on the laptop staying open." >&2
+        echo "  Chain stages with --dependency afterok:<job id> instead; Slurm mails you on END/FAIL." >&2
+        exit 2 ;;
+      --*=*) opts+=("$1"); shift ;;
+      -?|--*) if sbatch_flag "$1" || [ $# -lt 2 ]; then opts+=("$1"); shift; else opts+=("$1" "$2"); shift 2; fi ;;
+      -*) opts+=("$1"); shift ;;  # -Xvalue
+      *) job=$1; shift; break ;;
+    esac
+  done
+  [ $# -gt 0 ] && args=("$@")
+  local known; known="$(list_jobs)"
+  case "$job" in
+    ''|_*|.*|*/*) ;;
+    *) [ -f "$root/jobs/$job.sbatch" ] && return 0 ;;
+  esac
+  if [ -z "$job" ]; then echo "sherlock: submit needs a JOB." >&2; else echo "sherlock: unknown job '$job'." >&2; fi
+  echo "  jobs (jobs/*.sbatch): $known" >&2
+  exit 2
+}
+
+cmd_submit() {
+  cmd_push
+  # Provenance, from this checkout (where the snapshot comes from).
+  local commit dirty untracked array="" o
+  commit="$(git -C "$root" rev-parse -q --verify HEAD 2>/dev/null)" || commit=""
+  if [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then dirty=true; else dirty=false; fi
+  {
+    git -C "$root" diff --no-ext-diff --no-color HEAD 2>/dev/null
+    untracked="$(git -C "$root" ls-files --others --exclude-standard 2>/dev/null)"
+    if [ -n "$untracked" ]; then
+      echo "# untracked files (in code/, not in the diff above):"
+      printf '%s\n' "$untracked"
+    fi
+  } >"$tmp/code.diff"
+
+  # New run dir; mktemp makes the name unique even within one second.
+  local runs run_id run_dir
+  runs="$(q "$work/runs")"
+  run_id="$(remote "mkdir -p $runs && mktemp -d $runs/\"\$(date +%Y%m%d-%H%M%S)\"-$(q "$job")-XXXXXX" | tail -n 1)"
+  run_id="${run_id##*/}"
+  case "$run_id" in [0-9]*-[0-9]*-"$job"-*) ;; *) die "could not create a run dir in $work/runs" ;; esac
+  run_dir="$work/runs/$run_id"
+
+  collect_sources no-git
+  send_sources "$run_dir/code" || die "code snapshot to $(target "$run_dir/code") failed"
+
+  # One output file per array task; a plain job's %a would be a placeholder number.
+  for o in ${opts[@]+"${opts[@]}"}; do case "$o" in --array|--array=*|-a|-a?*) array=1 ;; esac; done
+  grep -Eq '^#SBATCH[[:space:]]+(-a|--array)([[:space:]=]|$)' "$root/jobs/$job.sbatch" && array=1
+  local out_pattern="slurm-%j.out"
+  [ -n "$array" ] && out_pattern="slurm-%A_%a.out"
+
+  local meta sb a
+  meta="{
+  \"run_id\": $(json_str "$run_id"),
+  \"job\": $(json_str "$job"),
+  \"args\": $(json_list ${args[@]+"${args[@]}"}),
+  \"sbatch_opts\": $(json_list ${opts[@]+"${opts[@]}"}),
+  \"commit\": $([ -n "$commit" ] && json_str "$commit" || echo null),
+  \"dirty\": $dirty,
+  \"host\": $(json_str "$([ -n "$local_mode" ] && echo local || echo "$host")"),
+  \"project\": $(json_str "$project"),
+  \"submitted\": $(json_str "$(date +%Y-%m-%dT%H:%M:%S%z)"),
+"
+  # --job-name and --mail-user first so the caller's options win; output and export last so ours do.
+  sb="sbatch --job-name=$(q "$job") --mail-user=\"\${USER:-\$(id -un)}@stanford.edu\""
+  for a in ${opts[@]+"${opts[@]}"}; do sb="$sb $(q "$a")"; done
+  sb="$sb --parsable --output=$(q "$run_dir/$out_pattern")"
+  sb="$sb --export=$(q "ALL,RUN_DIR=$run_dir,PROJECT=$project,WORK=$work") $(q "$run_dir/job.sbatch")"
+  for a in ${args[@]+"${args[@]}"}; do sb="$sb $(q "$a")"; done
+
+  # On Sherlock: diff from stdin, the template from the snapshot, sbatch, then meta.json with the job id.
+  # shellcheck disable=SC2016  # the single-quoted parts run on Sherlock
+  remote_stdin "cd $(q "$run_dir") || exit 1; meta=$(q "$meta"); run_id=$(q "$run_id"); job=$(q "$job")"'
+cat >code.diff && cp "code/jobs/$job.sbatch" job.sbatch || exit 1
+out=$('"$sb"'); jid=${out%%;*}
+case "$jid" in ""|*[!0-9]*) j=null ;; *) j="\"$jid\"" ;; esac
+printf "%s  \"job_id\": %s\n}\n" "$meta" "$j" >meta.json
+if [ "$j" = null ]; then
+  [ -n "$out" ] && printf "%s\n" "$out" >&2
+  echo "sherlock: sbatch failed; nothing queued (run dir kept: $PWD)" >&2
+  exit 1
+fi
+echo "run $run_id job $jid"' <"$tmp/code.diff"
+}
+
+cmd_status() {
+  remote 'squeue --me; rc=$?; echo; sacct -X --starttime now-2days --format=JobID%-18,JobName%-14,Partition%-10,State%-11,Elapsed,ExitCode || rc=$?; exit $rc'
+}
+
+# Bash (run on Sherlock) that sets r and run to the run named $1 (an id or a path ending in one), default the newest.
+pick_run() {
+  local r="${1:-}"
+  r="${r%/}"; r="${r##*/}"
+  # shellcheck disable=SC2016
+  printf '%s' "LC_ALL=C; runs=$(q "$work/runs"); r=$(q "$r")"'
+case "$r" in .|..) r= ;; esac
+if [ -z "$r" ]; then for d in "$runs"/[0-9]*-*; do [ -d "$d" ] && r=${d##*/}; done; fi
+if [ -z "$r" ] || [ ! -d "$runs/$r" ]; then echo "sherlock: no run ${r:-yet} in $runs" >&2; exit 1; fi
+run="$runs/$r"'
+}
+
+cmd_log() {
+  # shellcheck disable=SC2016
+  remote "$(pick_run "${1:-}")"'
+echo "run $r"
+n=0
+for f in "$run"/*.out; do
+  [ -f "$f" ] || continue
+  n=$((n + 1)); echo; echo "==> ${f##*/} <=="; tail -n 20 "$f"
+done
+[ "$n" -gt 0 ] || echo "no *.out files yet: the job has not started (scripts/sherlock status)"'
+}
+
+cmd_fetch() {
+  local listing r line
+  # shellcheck disable=SC2016
+  listing="$(remote "$(pick_run "${1:-}"); max=$max_fetch"'
+echo "RUN $r"
+cd "$run" && find . -path ./code -prune -o -type f -size +"$max"c -exec sh -c '\''for f; do printf "BIG %s %s\n" "$(($(wc -c <"$f") / 1048576))" "${f#./}"; done'\'' sh {} +')" ||
+    exit 1
+  r="$(printf '%s\n' "$listing" | sed -n 's/^RUN //p' | tail -n 1)"
+  [ -n "$r" ] || die "could not find the run on $host"
+  mkdir -p "$fetch_dir/$r" || die "cannot create $fetch_dir/$r"
+  rsync_cmd -a --exclude=/code/ --max-size="$max_fetch" "$(target "$work/runs/$r")/" "$fetch_dir/$r/" ||
+    die "fetch of $r failed"
+  printf '%s\n' "$listing" | while IFS= read -r line; do
+    case "$line" in BIG\ *) line="${line#BIG }"; echo "skipped (over 100 MB): ${line#* } (${line%% *} MB)" ;; esac
+  done
+  echo "fetched $r -> $fetch_dir/$r (without code/)"
+}
+
+cmd_secrets() {
+  [ -f "$root/.env" ] || die "no .env in $root"
+  # shellcheck disable=SC2016
+  remote_stdin "f=$(q "$secrets")"'
+umask 077
+mkdir -p "$(dirname "$f")" && t=$(mktemp "$f.XXXXXX") || exit 1
+if cat >"$t" && chmod 600 "$t" && mv -f "$t" "$f"; then exit 0; fi
+rm -f "$t"; exit 1' <"$root/.env" || die "copying .env to $(target "$secrets") failed"
+  echo "copied .env -> $(target "$secrets") (mode 600; contents not shown)"
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  push|status|secrets) [ $# -eq 0 ] || { echo "sherlock: $cmd takes no arguments" >&2; exit 2; } ;;
+  log|fetch) [ $# -le 1 ] || { echo "sherlock: $cmd takes at most one RUN" >&2; exit 2; } ;;
+  submit) parse_submit "$@" ;;
+  setup) parse_submit "$@" setup ;;
+  help|-h|--help) usage; exit 0 ;;
+  *) [ -n "$cmd" ] && echo "sherlock: unknown command '$cmd'" >&2; usage >&2; exit 2 ;;
+esac
+need_connection
+case "$cmd" in
+  status) cmd_status ;;
+  *) resolve_paths
+     case "$cmd" in
+       push) cmd_push ;;
+       submit|setup) cmd_submit ;;
+       log) cmd_log "${1:-}" ;;
+       fetch) cmd_fetch "${1:-}" ;;
+       secrets) cmd_secrets ;;
+     esac ;;
+esac

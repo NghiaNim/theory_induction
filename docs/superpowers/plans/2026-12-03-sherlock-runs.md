@@ -45,7 +45,7 @@ scripts/sherlock secrets                      .env -> secrets file (mode 600) ov
 `job.sbatch` (copy of `jobs/JOB.sbatch`), `meta.json` (`run_id`, `job`, `args`, `sbatch_opts`, `job_id`, `commit`,
 `dirty`), `code.diff` (`git diff HEAD` + untracked file list), then calls `sbatch SBATCH_OPTS --output=RUN/slurm-%A_%a.out
 --export=ALL,RUN_DIR=RUN,PROJECT=ROOT,WORK=WORK RUN/job.sbatch JOB_ARGS` and prints `run <run_id> job <job_id>`.
-Options before JOB go to sbatch (`--wait`, `--array 0-7`, `--time ...`). Unknown JOB: exit 2, list jobs, submit nothing.
+Options before JOB go to sbatch (`--array 0-7`, `--time ...`, `--dependency afterok:<id>`); `--wait`/`-W` exit 2 (jobs run headless). Unknown JOB: exit 2, list jobs, submit nothing.
 No ControlMaster connection: exit 3 with a message telling the user to run `ssh -fN sherlock`.
 Test overrides: `SHERLOCK_LOCAL`, `SHERLOCK_HOST`, `SHERLOCK_ROOT`, `SHERLOCK_WORK`, `SHERLOCK_SECRETS`,
 `SHERLOCK_FETCH_DIR`; fake `sbatch`/`squeue`/`sacct` come first on `PATH`.
@@ -100,8 +100,8 @@ Tests (each runs the real `scripts/sherlock` in local mode against temp dirs):
 
 ### Task 4 (main agent): first jobs on Sherlock
 
-- [ ] Re-read `/etc/agents/AGENTS.md`. `scripts/sherlock submit --wait setup` in the background. Expected: job
+- [ ] Re-read `/etc/agents/AGENTS.md`. `scripts/sherlock setup`, then the timing run with `--dependency afterok:<setup id>`. Expected: job
       COMPLETED, fast suite green in `RUN/evals/latest.log` on a compute node. Confirm where the END mail went.
-- [ ] Timing run: `submit --wait synthetic --rounds 2 --generations 30 --restarts 1`; read elapsed and MaxRSS
+- [ ] Timing run: `submit --dependency afterok:<id> synthetic --rounds 2 --generations 30 --restarts 1`; read elapsed and MaxRSS
       (`sacct`), set the template's `-t`/`--mem` from them.
 - [ ] Seed array at roughly the paper's generation count, sized from the timing run.
