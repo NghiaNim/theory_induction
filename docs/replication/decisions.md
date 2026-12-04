@@ -42,6 +42,21 @@ Judgment calls made while building workstream 1, each with what it costs if wron
 - `agg_std`/`agg_range` with one finite member return NaN where the paper's renormalized formula gives 0.
 - Synthetic distractor columns are iid per row, and `numup` can exceed `numest`.
 
+## Search-budget experiment (set 2026-12-03, before the runs)
+
+Question: on the planted synthetic panel (full 765-column vocabulary, 2 rounds, 8 seeds = 8 panels), which
+search budget makes recovery reliable before real data? Baseline: 200 generations × 1 restart (Sherlock run
+`20261203-222000-synthetic-wguHXj`): gap closed 0.91–1.02 (6/8 ≥ 1.0), worst-recent-return found 8/8,
+sticky-with-bad-news-switch found as its own round 5/8; seeds 3 and 7 stalled by generation 17.
+
+Arms, same seeds 0–7: 500 × 1, 200 × 3, 500 × 3 (generations × restarts; paper: converges ~200, runs 500,
+App. C.2; reruns under new seeds, fn 26).
+
+A budget is adopted for real-data search if, on all 8 seeds: (1) gap closed ≥ 0.95; (2) a round finds the
+worst-recent-return term (`agg_min(WALK__ret_t, …)`); (3) in ≥ 7/8 seeds a separate round finds a sticky-family
+term switched by a bad-news variable. Expected to remain under any budget (units-only gate, see Known gaps):
+merged terms and near-constant extra factors. Outcome: _pending_.
+
 ## Cleanup considered and not done
 
 - **Unit algebra in `UnitsGate`** works on strings, with name allow-lists for exp/log; it gives inconsistent verdicts
