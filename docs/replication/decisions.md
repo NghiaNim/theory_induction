@@ -62,7 +62,17 @@ a round whose formula contains `agg_min(WALK__ret_t`; *sticky with a bad-news sw
 contains `WALK__theory_sticky_q` or `theory_sticky_q_b`, a `gate(`/`sgate(` whose first argument is (optionally
 inside `dead(`) a last-surprise column (`fe_q_b<k>qtr` or `theory_adaptive_q_b<k>qtr`), and no `agg_min(WALK__ret_t`
 (a separate term, not merged). On the baseline this gives seeds 0, 2, 4, 5, 6 (5/8), as read by hand.
-Outcome: _pending_.
+
+Outcomes under that rule (v1): **500 × 1: no** (gap ≥ 0.95 7/8, return 8/8, sticky 4/8; by hand 5/8: seed 5's
+`sgate(sign(dead(fe_q_b1qtr)))` is the mechanism, v1 misses the `sign(`). **200 × 3: no** (gap 8/8, return 8/8,
+sticky 3/8; by hand 7/8: seeds 0, 3, 4, 7 wrap the surprise in `dead(dead(…))` or `sign(dead(…))`). More generations
+rescued seed 3's late gains (last gain at generation 415) but not seed 7's early stall; restarts rescued seed 7
+(0.906 → 1.013).
+
+**Rule v2, fixed 2026-12-04 after reading arms A and B, before reading arm C:** as v1, but the gate's first argument
+may wrap the surprise column in any chain of `dead(` and `sign(` (not `abs(`, which discards the sign that makes it
+bad news). v1 verdicts above stand. Arm C (500 × 3) is scored under v2; because v2 was informed by arm B, 200 × 3 is
+re-run on fresh seeds 8–15 and adopted only if that run passes v2. Outcome: _pending_.
 
 ## Cleanup considered and not done
 
