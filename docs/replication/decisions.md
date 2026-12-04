@@ -79,6 +79,12 @@ re-run on fresh seeds 8–15 and adopted only if that run passes v2.
 the adopted search budget for real data; 200 × 3 (about half the cost) replaces it only if the fresh-seed re-run
 (seeds 8–15) passes v2. Still expected under any budget: near-constant extra factors (units-only gate).
 
+**200 × 3 on fresh seeds 8–15 (run `20261204-021239-synthetic-6EQlPW`), under v2: no** (gap ≥ 0.95 6/8: seeds 10
+at 0.888 and 11 at 0.811; return 8/8; sticky 6/8, need 7/8; v1: sticky 5/8). In both sticky misses (seeds 11, 13)
+a round merges the sticky term with `sgate(agg_min(WALK__ret_t, …))` instead of finding it separately. Each seed
+took 32–46 min on 2 cores. So **500 × 3 stays the adopted budget.** The same budget read 7/8 on seeds 0–7 and 6/8
+on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has that margin, but it is also one read.
+
 ## Cluster performance (measured on Sherlock, 2026-12-04)
 
 - **One BLAS thread for the whole run.** numpy's and scipy's OpenBLAS copies start at the allocation's core count
@@ -103,6 +109,21 @@ the adopted search budget for real data; 200 × 3 (about half the cost) replaces
 - **Next:** size jobs from this model (`docs/superpowers/specs/2026-12-04-job-sizing-design.md`).
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
   (full scans per date range), versus seconds for IBES; the pull is split across parallel jobs (resumable).
+
+## WRDS raw pull (finished 2026-12-04)
+
+- **Complete:** all 460 planned chunks (12 tables, 1970–2025 plus `null`) exist once, every file's row count
+  matches its `ok` manifest line, and each year's date statistics fall inside that year (checked from parquet
+  footers). 543 manifest lines for 460 chunks: parallel jobs pulled some chunks twice, always with the same rows.
+- **Empty years:** IBES before 1974–1976 and legacy `crsp.msf` 2025; `crsp.msf_v2` has 2025. Our reading, not
+  checked against WRDS docs: IBES coverage starts in the mid-1970s, and the legacy CRSP format stops after 2024.
+- **Date columns are stored as text** in all eight dated tables: the panel build must parse them.
+- **Where it lives:** `$GROUP_HOME/nnim/theory_induction/data/raw` (3.1 GB, group-readable, snapshotted) is the
+  kept copy; `$GROUP_SCRATCH/nnim/theory_induction/raw` is the copy jobs read (Sherlock keeps heavy job I/O off
+  `$GROUP_HOME`), purged after 90 days without changes and refreshed from the kept copy when needed.
+- Job 54662825 (Compustat alone) failed at connect, before pulling anything: the `wrds` package fell back to its
+  username prompt, so the `.pgpass` login did not go through. Cause not found (a missed Duo push or a connection
+  limit are guesses). Not resubmitted: job 54661447 pulled `comp.funda` and `comp.fundq` in full.
 
 ## Cleanup considered and not done
 

@@ -1,6 +1,6 @@
 # Automatic job sizing on Sherlock
 
-Draft 2026-12-04, awaiting approval (short design).
+Approved 2026-12-04 (short design).
 
 ## Intent
 
