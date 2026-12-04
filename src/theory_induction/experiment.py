@@ -4,7 +4,8 @@ Round 1 searches against the black box; round r maximizes marginal R^2 over the 
 enter the regression as fixed controls (paper section 4.7). The best search candidate stands in for the LLM projection and
 researcher selection, which arrive with the LLM workstream. Everything found is then scored on fold 5 against
 the forecast revision, alongside the five known theories, the paper's published forms of the planted terms,
-and the true planted signal.
+and the true planted signal. Those final fits are independent of each other, so with `GAConfig.n_jobs > 1` they run in
+worker processes too; the report is the same.
 """
 from __future__ import annotations
 
@@ -13,15 +14,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
+from threadpoolctl import threadpool_limits
 
-from .expr import parse
+from .expr import Expr, parse
 from .fit import SCORE_FOLD, design, eval_r2, joint_params, r2
 from .frame import Frame
 from .gate import UnitsGate
 from .paper_theories import ALL_FIVE, KNOWN, PUBLISHED, PUBLISHED_FOLD5
-from .search import GAConfig, run_search_restarts
+from .search import GAConfig, compact_frame, frame_from_compact, run_search_restarts, worker_pool
 from .synth import PlantedSpec, make_synthetic_panel
-from .vocab import quarterly_vocabulary
+from .vocab import Vocabulary, quarterly_vocabulary
 
 RESTRICTED_COLUMNS = [
     "theory_sticky_q_b0qtr", "theory_sticky_q_b1qtr", "theory_fire_q_b0qtr", "theory_adaptive_q_b0qtr",
@@ -79,19 +81,8 @@ def run_experiment(cfg: ExperimentConfig, out_dir: str | Path) -> dict:
         })
 
     test = folds == SCORE_FOLD
-    exprs = [e for e, _ in found]
-    init = joint_params([p for _, p in found])
     fold5 = {"true_signal": r2(dF[test], signal[test]), "mhat": r2(dF[test], mhat[test])}
-    for i, (e, p) in enumerate(found):
-        fold5[f"induced_{i + 1}_alone"] = eval_r2([e], frame, dF, folds, init=p).r2
-    fold5["induced_joint"] = eval_r2(exprs, frame, dF, folds, init=init).r2
-    for name, srcs in KNOWN.items():
-        fold5[f"known_{name}"] = eval_r2([parse(s, v) for s in srcs], frame, dF, folds).r2
-    fold5["known_all_five"] = eval_r2([parse(s, v) for s in ALL_FIVE], frame, dF, folds).r2
-    pub = [parse(PUBLISHED[k], v) for k in ("sticky_unless_bad_news", "worst_recent_return")]
-    fold5["published_bad_news_sticky"] = eval_r2(pub[:1], frame, dF, folds).r2
-    fold5["published_worst_recent_return"] = eval_r2(pub[1:], frame, dF, folds).r2
-    fold5["published_both"] = eval_r2(pub, frame, dF, folds).r2
+    fold5.update(_score(_final_fits(found, v), frame, v, dF, folds, cfg.ga.n_jobs))
     denom = fold5["mhat"] - fold5["known_all_five"]
     fold5["gap_closed"] = (fold5["induced_joint"] - fold5["known_all_five"]) / denom if denom > 0 else float("nan")
 
@@ -101,3 +92,55 @@ def run_experiment(cfg: ExperimentConfig, out_dir: str | Path) -> dict:
     text = json.dumps(report, indent=2, default=lambda o: o.item())  # numpy scalars -> Python numbers
     (out / "report.json").write_text(text)
     return json.loads(text)
+
+
+# ------------------------------------------------------------- final fold-5 scoring
+
+
+@dataclass(frozen=True)
+class _FinalFit:
+    """One fold-5 score: `eval_r2(exprs, frame, dF, folds, init=init, params=params).r2`, reported as `key`."""
+    key: str
+    exprs: list[Expr]
+    init: dict[str, float] | None = None
+    params: dict[str, float] | None = None
+
+
+def _final_fits(found: list[tuple[Expr, dict]], v: Vocabulary) -> list[_FinalFit]:
+    """The report's fold-5 fits, in its key order: each induced theory alone (from its round's constants), all of
+    them jointly, the five known theories one by one and together, and the published planted forms."""
+    fits = [_FinalFit(f"induced_{i + 1}_alone", [e], init=p) for i, (e, p) in enumerate(found)]
+    fits.append(_FinalFit("induced_joint", [e for e, _ in found], init=joint_params([p for _, p in found])))
+    fits += [_FinalFit(f"known_{name}", [parse(s, v) for s in srcs]) for name, srcs in KNOWN.items()]
+    fits.append(_FinalFit("known_all_five", [parse(s, v) for s in ALL_FIVE]))
+    pub = [parse(PUBLISHED[k], v) for k in ("sticky_unless_bad_news", "worst_recent_return")]
+    fits += [_FinalFit("published_bad_news_sticky", pub[:1]), _FinalFit("published_worst_recent_return", pub[1:]),
+             _FinalFit("published_both", pub)]
+    return fits
+
+
+def _score(fits: list[_FinalFit], frame: Frame, v: Vocabulary, y: np.ndarray, folds: np.ndarray,
+           n_jobs: int) -> dict[str, float]:
+    """Fold-5 R^2 of each fit, in order. With n_jobs > 1 the fits (independent of each other) run in
+    min(n_jobs, len(fits)) worker processes; each gets the columns they use on all rows, once."""
+    if n_jobs == 1:
+        return {f.key: eval_r2(f.exprs, frame, y, folds, init=f.init, params=f.params).r2 for f in fits}
+    exprs = [e for f in fits for e in f.exprs]
+    columns, families = (sorted(set().union(*(getattr(e, a) for e in exprs))) for a in ("columns", "families"))
+    data = dict(compact_frame(frame, v, columns, families), y=y, folds=folds)
+    with worker_pool(min(n_jobs, len(fits)), _init_scoring_worker, (data,)) as pool:
+        return {f.key: score for f, score in zip(fits, pool.map(_score_in_worker, fits))}
+
+
+_SCORING_DATA: tuple[Frame, np.ndarray, np.ndarray] | None = None  # set in each worker by _init_scoring_worker
+
+
+def _init_scoring_worker(data: dict) -> None:
+    global _SCORING_DATA
+    threadpool_limits(1)  # one BLAS thread per worker, as in the search's workers
+    _SCORING_DATA = (frame_from_compact(data), data["y"], data["folds"])
+
+
+def _score_in_worker(f: _FinalFit) -> float:
+    frame, y, folds = _SCORING_DATA
+    return eval_r2(f.exprs, frame, y, folds, init=f.init, params=f.params).r2

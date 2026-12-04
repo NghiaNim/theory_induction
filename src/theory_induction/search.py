@@ -185,19 +185,40 @@ class _FitData:
 
     def compact(self, vocab: Vocabulary, columns: Sequence[str], families: Sequence[str]) -> dict:
         """What workers need, shipped once per worker: the subsample's values of the columns a genome can use."""
-        fams = {f: vocab.families[f] for f in families if f in vocab.families}
-        wanted = {c for c in columns if c in vocab.columns}.union(*(f.members for f in fams.values()))
-        names = [c for c in vocab.columns if c in wanted] + sorted(wanted - set(vocab.columns))
-        return dict(values={c: self.frame.col(c) for c in names},
-                    vocab=Vocabulary({c: vocab.columns[c] for c in names if c in vocab.columns}, fams),
-                    fill_missing=self.frame.fill_missing, y=self.y, folds=self.folds, controls=self.controls,
-                    base=self.base, seed=self.seed)
+        return dict(compact_frame(self.frame, vocab, columns, families), y=self.y, folds=self.folds,
+                    controls=self.controls, base=self.base, seed=self.seed)
 
     @classmethod
     def from_compact(cls, d: dict) -> "_FitData":
-        # The values are already subsampled and filled, so the worker's Frame reads them back unchanged.
-        frame = Frame(pd.DataFrame(d["values"]), d["vocab"], fill_missing=d["fill_missing"])
-        return cls(frame, d["y"], d["folds"], d["controls"], d["base"], d["seed"])
+        return cls(frame_from_compact(d), d["y"], d["folds"], d["controls"], d["base"], d["seed"])
+
+
+def compact_frame(frame: Frame, vocab: Vocabulary, columns: Sequence[str], families: Sequence[str]) -> dict:
+    """The part of `frame` a worker needs, as plain arrays: the values of `columns` and of `families`' members
+    (filled as `frame` fills them) and the vocabulary entries they need. `frame_from_compact` rebuilds it."""
+    fams = {f: vocab.families[f] for f in families if f in vocab.families}
+    wanted = {c for c in columns if c in vocab.columns}.union(*(f.members for f in fams.values()))
+    names = [c for c in vocab.columns if c in wanted] + sorted(wanted - set(vocab.columns))
+    return dict(values={c: frame.col(c) for c in names},
+                vocab=Vocabulary({c: vocab.columns[c] for c in names if c in vocab.columns}, fams),
+                fill_missing=frame.fill_missing)
+
+
+def frame_from_compact(d: dict) -> Frame:
+    # The values are already row-selected and filled, so the worker's Frame reads them back unchanged.
+    return Frame(pd.DataFrame(d["values"]), d["vocab"], fill_missing=d["fill_missing"])
+
+
+@contextmanager
+def worker_pool(n_jobs: int, initializer, initargs: tuple) -> Iterator[ProcessPoolExecutor]:
+    """`n_jobs` spawned worker processes, each set up once by `initializer(*initargs)`; shut down on exit."""
+    # spawn everywhere: Linux jobs start workers the way the macOS tests do, and no threaded process is forked.
+    pool = ProcessPoolExecutor(n_jobs, mp_context=multiprocessing.get_context("spawn"), initializer=initializer,
+                               initargs=initargs)
+    try:
+        yield pool
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 _WORKER_DATA: _FitData | None = None  # set in each worker process by _init_worker
@@ -220,13 +241,8 @@ def _fit_pool(n_jobs: int, data: _FitData, vocab: Vocabulary, columns: Sequence[
     if n_jobs == 1:
         yield None
         return
-    # spawn everywhere: Linux jobs start workers the way the macOS tests do, and no threaded process is forked.
-    pool = ProcessPoolExecutor(n_jobs, mp_context=multiprocessing.get_context("spawn"), initializer=_init_worker,
-                               initargs=(data.compact(vocab, columns, families),))
-    try:
+    with worker_pool(n_jobs, _init_worker, (data.compact(vocab, columns, families),)) as pool:
         yield pool
-    finally:
-        pool.shutdown(wait=True, cancel_futures=True)
 
 
 @dataclass(eq=False)
