@@ -149,7 +149,7 @@ def test_push_excludes_secrets_without_gitignore(sh, fake_repo):
 
 
 def test_push_keeps_remote_data_venv_results_and_removes_stale_code(sh):
-    keep = ["data/raw/ibes.parquet", ".venv/bin/marker", "results/keep.json"]
+    keep = ["data/raw/ibes.parquet", ".venv/bin/marker", "results/keep.json", ".image/python.sif"]
     stale = sh.project / "src" / "theory_induction" / "stale_module.py"
     for rel in keep:
         (sh.project / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -272,9 +272,13 @@ def test_every_job_template_sets_time_and_partition():
         mail = re.search(r"--mail-type[ =](\S+)", directives)
         assert mail and {"END", "FAIL"} <= set(mail.group(1).split(",")), f"{t.name}: no END,FAIL mail"
         assert "_env.sh" in t.read_text(), f"{t.name}: must use the contained-env prologue"
+    # Sherlock is CentOS 7 (glibc 2.17) and the locked wheels need glibc >= 2.24, so Python runs in a container:
+    # an image pinned by digest, the project's .venv built inside it, caches in the work dir.
     prologue = (REPO / "jobs" / "_env.sh").read_text()
-    for needle in ["ml purge", ".venv/bin/activate", "UV_PYTHON_DOWNLOADS=never", "UV_CACHE_DIR"]:
+    for needle in ["apptainer exec", "@sha256:", ".venv/bin/", "UV_PYTHON_DOWNLOADS=never", "UV_CACHE_DIR",
+                   "APPTAINER_CACHEDIR"]:
         assert needle in prologue, needle
+    assert not re.search(r"^\s*ml\s+(python|uv)/", prologue, re.M), "the host's Python/uv modules can't run the lockfile"
 
 
 # ---- status, log, fetch ----
