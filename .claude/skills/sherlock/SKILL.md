@@ -1,7 +1,7 @@
 ---
 name: sherlock
 description: Run this project's jobs on Stanford's Sherlock cluster with scripts/sherlock - push code, build the env, submit runs (setup, synthetic, ...), check status, read logs, fetch results, copy the API key. Use whenever work is too big for the laptop (8 GB), touches the WRDS data, or makes LLM calls at scale.
-argument-hint: "push | setup | submit [SBATCH_OPTS] JOB [ARGS] | status | log [RUN] | fetch [RUN] | secrets"
+argument-hint: "push | setup | submit [--auto [--free N]] [SBATCH_OPTS] JOB [ARGS] | plan [SBATCH_OPTS] JOB [ARGS] | calibrate | status | log [RUN] | fetch [RUN] | secrets"
 allowed-tools: Bash(scripts/sherlock *)
 ---
 
@@ -18,7 +18,9 @@ no purge workarounds; never share or store the user's credentials.
 |---|---|
 | `push` | rsync the repo (with `.git`) to `$GROUP_HOME/$USER/theory_induction`; never sends `.env`, data, results, `external/`, `.venv`, the paper PDF; leaves Sherlock's `data/`, `results/`, `.venv/` alone |
 | `setup` | job: pull the pinned container image if missing, `uv sync --frozen` inside it, then the fast suite inside it |
-| `submit [SBATCH_OPTS] JOB [ARGS]` | pushes, snapshots the code into a new run dir, submits `jobs/JOB.sbatch` with ARGS; options before JOB go to sbatch (`--array 0-7`, `--time 08:00:00`, `--mem 16G`, `--dependency afterok:<id>`); refuses `--wait` |
+| `submit [SBATCH_OPTS] JOB [ARGS]` | pushes, snapshots the code into a new run dir, submits `jobs/JOB.sbatch` with ARGS; options before JOB go to sbatch (`--array 0-7`, `--time 08:00:00`, `--mem 16G`, `--dependency afterok:<id>`); refuses `--wait`. `--auto` adds the planned `--cpus-per-task`, `--time`, `--mem` (yours win) and records the plan in `meta.json` as `sizing` |
+| `plan [--free N] [SBATCH_OPTS] JOB [ARGS]` | offline: the estimate per core count and the options `--auto` would add, from `jobs/sizing.json` |
+| `calibrate` | refit `jobs/sizing.json` from finished runs (every `meta.json` + one `sacct`); review the report, commit the file |
 | `status` | one `squeue --me` and one `sacct` of recent jobs |
 | `log [RUN]` | last 20 lines of each `slurm-*.out` of a run (default: newest) |
 | `fetch [RUN]` | copy a run (minus `code/` and files > 100 MB) to `results/sherlock/RUN/` |
@@ -39,8 +41,10 @@ runs, so later pushes don't change it), `job.sbatch`, `meta.json` (commit, dirty
   background), never a loop; Sherlock allows a status check at most once a minute.
 - **Failures.** Read `log RUN` and `sacct -j <id> -o JobID,State,Elapsed,MaxRSS,ExitCode`. Never resubmit before you
   know the cause.
-- **Sizing.** Before an array or a long run, do one small representative run and set `--time`/`--mem` from its
-  Elapsed and MaxRSS.
+- **Sizing.** `synthetic` runs: `plan` first, then `submit --auto` (one run gets the most cores at >= 50 % efficiency,
+  an array the cores that finish it soonest on `--free N` cores, default all 160 of `tdesilva`; time 1.5 x estimate
+  + 10 min). Run `calibrate` after new kinds of runs. Jobs without a model (`setup`, `wrds_pull`, new ones): do one
+  small representative run and set `--time`/`--mem` from its Elapsed and MaxRSS.
 - **Keeping results.** Scratch is purged 90 days after last change and has no backup. Copy what matters to
   `$GROUP_HOME/$USER/theory_induction/results/` (in a job if large) and `fetch` it. Never touch files to keep them.
 

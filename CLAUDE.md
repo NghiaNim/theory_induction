@@ -18,6 +18,9 @@ uv run python scripts/run_synthetic_experiment.py --rounds 2 --generations 30 --
 scripts/sherlock submit synthetic --generations 30         # Sherlock: push, snapshot, sbatch; returns at once, job runs headless
 scripts/sherlock status | log [RUN] | fetch [RUN]          # one squeue+sacct / tail a run's output / copy a run back
 scripts/sherlock push | setup | secrets                    # code to Sherlock / image + .venv + fast suite in a job / .env (600)
+scripts/sherlock plan synthetic --vocab full ARGS          # cores, time, memory from jobs/sizing.json (offline, no submit)
+scripts/sherlock submit --auto [--free N] synthetic ARGS   # submit with that plan; your -c/-t/--mem win; meta.json "sizing"
+scripts/sherlock calibrate                                 # refit jobs/sizing.json from finished runs; review and commit it
 .venv/bin/python scripts/summarize_synthetic.py results/sherlock/RUN...  # per-seed table + verdict (rules v1, v2)
 ```
 

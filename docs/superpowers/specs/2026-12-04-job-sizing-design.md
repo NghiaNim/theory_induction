@@ -1,6 +1,6 @@
 # Automatic job sizing on Sherlock
 
-Approved 2026-12-04 (short design).
+Approved 2026-12-04 (short design). Implemented: plan `docs/superpowers/plans/2026-12-04-job-sizing.md`, `scripts/job_sizing.py`, `scripts/sherlock plan | submit --auto | calibrate`.
 
 ## Intent
 

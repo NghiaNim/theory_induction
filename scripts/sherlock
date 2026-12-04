@@ -4,32 +4,50 @@
 #
 #   scripts/sherlock push                         rsync the repo (with .git) to the project dir on Sherlock
 #   scripts/sherlock setup [SBATCH_OPTS...]       = submit [SBATCH_OPTS...] setup (uv sync + fast suite in a job)
-#   scripts/sherlock submit [SBATCH_OPTS...] JOB [JOB_ARGS...]
-#                                                 push, snapshot the code into a new run dir, sbatch jobs/JOB.sbatch
+#   scripts/sherlock submit [--auto [--free N]] [SBATCH_OPTS...] JOB [JOB_ARGS...]
+#                                                 push, snapshot the code into a new run dir, sbatch jobs/JOB.sbatch;
+#                                                 --auto adds the cores, time and memory that plan computes
+#   scripts/sherlock plan [--free N] [SBATCH_OPTS...] JOB [JOB_ARGS...]
+#                                                 those options and the estimate behind them (needs no SSH connection)
+#   scripts/sherlock calibrate                    refit the sizing model from finished runs (meta.json + one sacct)
 #   scripts/sherlock status                       one squeue --me and one sacct of recent jobs
 #   scripts/sherlock log [RUN]                    last 20 lines of each *.out in a run dir (default: newest run)
 #   scripts/sherlock fetch [RUN]                  a run dir minus code/ and files > 100 MB -> results/sherlock/RUN/
 #   scripts/sherlock secrets                      .env -> the secrets file on Sherlock (mode 600), over stdin
+#   Sizing model: jobs/sizing.json, or the file in $SHERLOCK_SIZING. Options you give (-c, -t, --mem, --mem-per-cpu)
+#   win over computed ones. --free N (plan, or with --auto): the free cores an --array shares (default: the model's
+#   free_cpus, 160 = all of tdesilva).
 #
 # Options before JOB go to sbatch (--array 0-7, --time 08:00:00, --dependency afterok:<id>). --wait/-W are refused:
 # jobs never depend on the laptop staying open. A run is WORK/runs/<YYYYmmdd-HHMMSS>-<JOB>-<unique>/ holding code/
 # (the snapshot the job runs), job.sbatch, meta.json, code.diff and Slurm's output; mail on END/FAIL goes to
 # $USER@stanford.edu, with $USER resolved where sbatch runs.
+# Sizing (scripts/job_sizing.py; plan docs/superpowers/plans/2026-12-04-job-sizing.md), with the policy in the model:
+# one run gets the most cores whose efficiency stays >= 50 %, an array the cores that finish it soonest on the free
+# cores; time = 1.5 x estimate + 10 min, memory = 1.3 x (1.5 GB + 0.35 GB per worker); from 16 cores one worker fewer
+# (--jobs N joins JOB_ARGS, so --jobs in JOB_ARGS is refused). An estimate over 7 days exits 2 before anything is
+# pushed. Only synthetic has a model; other jobs keep their #SBATCH defaults. meta.json records the plan as "sizing"
+# (null without --auto). calibrate rewrites the local model file; review and commit it.
 # Never sent: .env, f251988.pdf, data/, results/, external/, .venv/, .superpowers/, caches, and whatever git ignores.
 # push sends each top-level entry separately, so its --delete acts only inside them: Sherlock's data/, results/,
 # .venv/ and .image/ are never in its reach (a top-level entry removed here stays there).
 #
-# Exit: 0 ok, 1 failure, 2 usage error (unknown command or job, --wait), 3 no SSH connection (run `ssh -fN sherlock`
-# in your own terminal; this script never triggers a password or Duo prompt).
+# Exit: 0 ok, 1 failure, 2 usage error (unknown command or job, --wait, --free without --auto, a run plan/--auto
+# cannot size: unreadable job args or --array, --jobs in JOB_ARGS, over 7 days), 3 no SSH connection (run
+# `ssh -fN sherlock` in your own terminal; this script never triggers a password or Duo prompt).
 # Env: SHERLOCK_HOST (ssh alias, default sherlock). SHERLOCK_ROOT, SHERLOCK_WORK, SHERLOCK_SECRETS override the
 # project dir ($GROUP_HOME/$USER/theory_induction), work dir ($GROUP_SCRATCH/$USER/theory_induction) and secrets file
 # ($HOME/.config/theory_induction/env), otherwise resolved on Sherlock (per-user dirs: the group top levels are
 # group-writable with the sticky bit, $GROUP_HOME/projects is the PI's own). SHERLOCK_FETCH_DIR (default results/sherlock).
+# SHERLOCK_SIZING: the sizing model (default jobs/sizing.json). SHERLOCK_PYTHON: the Python that runs
+# scripts/job_sizing.py here (default .venv/bin/python; it needs only the standard library).
 # SHERLOCK_LOCAL=1 (tests): every "remote" step runs on this machine, with sbatch/squeue/sacct from PATH.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 host="${SHERLOCK_HOST:-sherlock}"
+sizing_model="${SHERLOCK_SIZING:-$root/jobs/sizing.json}"
+sizing_py="${SHERLOCK_PYTHON:-$root/.venv/bin/python}"
 local_mode=""
 case "${SHERLOCK_LOCAL:-}" in ''|0) ;; *) local_mode=1 ;; esac
 fetch_dir="${SHERLOCK_FETCH_DIR:-$root/results/sherlock}"
@@ -163,21 +181,38 @@ sbatch_flag() {
   return 1
 }
 
-# Parse [SBATCH_OPTS...] JOB [JOB_ARGS...] into opts, job, args; refuse --wait and unknown jobs (exit 2).
+# Remember the caller's values of the sbatch options sizing reads: $1 = option name, $2 = its value.
+note_sizing_opt() {
+  case "$1" in
+    -c|--cpus-per-task) sz_cpus=$2 ;;
+    -t|--time) sz_time=$2 ;;
+    --mem|--mem-per-cpu|--mem-per-gpu) sz_mem=$2 ;;
+    -a|--array) sz_array=$2 ;;
+  esac
+}
+
+# Parse [--auto] [--free N] [SBATCH_OPTS...] JOB [JOB_ARGS...] into opts, job, args, auto, free and the sz_* values
+# (sizing=null until size_job runs); refuse --wait and unknown jobs (exit 2). --auto and --free never reach opts.
 parse_submit() {
-  opts=() job="" args=()
+  opts=() job="" args=() auto="" free="" sz_cpus="" sz_time="" sz_mem="" sz_array="" sizing=null
   while [ $# -gt 0 ]; do
     case "$1" in
       --wait|-W)
         echo "sherlock: submit refuses $1: jobs must never depend on the laptop staying open." >&2
         echo "  Chain stages with --dependency afterok:<job id> instead; Slurm mails you on END/FAIL." >&2
         exit 2 ;;
-      --*=*) opts+=("$1"); shift ;;
-      -?|--*) if sbatch_flag "$1" || [ $# -lt 2 ]; then opts+=("$1"); shift; else opts+=("$1" "$2"); shift 2; fi ;;
-      -*) opts+=("$1"); shift ;;  # -Xvalue
+      --auto) auto=1; shift ;;
+      --free=*) free=${1#--free=}; shift ;;
+      --free) [ $# -ge 2 ] || { echo "sherlock: --free needs a number of cores." >&2; exit 2; }
+              free=$2; shift 2 ;;
+      --*=*) note_sizing_opt "${1%%=*}" "${1#*=}"; opts+=("$1"); shift ;;
+      -?|--*) if sbatch_flag "$1" || [ $# -lt 2 ]; then opts+=("$1"); shift
+              else note_sizing_opt "$1" "$2"; opts+=("$1" "$2"); shift 2; fi ;;
+      -*) note_sizing_opt "${1:0:2}" "${1:2}"; opts+=("$1"); shift ;;  # -Xvalue
       *) job=$1; shift; break ;;
     esac
   done
+  case "$free" in *[!0-9]*) echo "sherlock: --free needs a whole number of cores, got '$free'." >&2; exit 2 ;; esac
   [ $# -gt 0 ] && args=("$@")
   local known; known="$(list_jobs)"
   case "$job" in
@@ -187,6 +222,39 @@ parse_submit() {
   if [ -z "$job" ]; then echo "sherlock: submit needs a JOB." >&2; else echo "sherlock: unknown job '$job'." >&2; fi
   echo "  jobs (jobs/*.sbatch): $known" >&2
   exit 2
+}
+
+# Size the parsed submit line with scripts/job_sizing.py, here (no SSH). $1 = text: print the plan. $1 = submit:
+# echo its notes, append the computed sbatch options to opts and the added job args to args, and keep its json in
+# sizing for meta.json. A run it cannot size (exit 2) stops the script before anything is pushed.
+size_job() {
+  local a=(plan --model "$sizing_model" --format "$1") out rc line
+  # = forms, so a value starting with - is never read as an option.
+  [ -n "$sz_array" ] && a+=("--array=$sz_array")
+  [ -n "$sz_cpus" ] && a+=("--cpus=$sz_cpus")
+  [ -n "$sz_time" ] && a+=("--time=$sz_time")
+  [ -n "$sz_mem" ] && a+=("--mem=$sz_mem")
+  [ -n "$free" ] && a+=("--free=$free")
+  a+=(-- "$job" ${args[@]+"${args[@]}"})
+  if [ "$1" = text ]; then
+    "$sizing_py" "$root/scripts/job_sizing.py" "${a[@]}"; rc=$?
+  else
+    out="$("$sizing_py" "$root/scripts/job_sizing.py" "${a[@]}")"; rc=$?
+  fi
+  case "$rc" in
+    0) ;;
+    2) exit 2 ;;
+    *) die "sizing failed (exit $rc from $sizing_py scripts/job_sizing.py; set SHERLOCK_PYTHON, or run uv sync)" ;;
+  esac
+  [ "$1" = text ] && return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "SAY "*) printf '%s\n' "${line#SAY }" ;;
+      "OPT "*) opts+=("${line#OPT }") ;;
+      "ARG "*) args+=("${line#ARG }") ;;
+      "META "*) sizing=${line#META } ;;
+    esac
+  done <<<"$out"
 }
 
 cmd_submit() {
@@ -232,6 +300,7 @@ cmd_submit() {
   \"host\": $(json_str "$([ -n "$local_mode" ] && echo local || echo "$host")"),
   \"project\": $(json_str "$project"),
   \"submitted\": $(json_str "$(date +%Y-%m-%dT%H:%M:%S%z)"),
+  \"sizing\": $sizing,
 "
   # --job-name and --mail-user first so the caller's options win; output and export last so ours do.
   sb="sbatch --job-name=$(q "$job") --mail-user=\"\${USER:-\$(id -un)}@stanford.edu\""
@@ -312,13 +381,44 @@ rm -f "$t"; exit 1' <"$root/.env" || die "copying .env to $(target "$secrets") f
   echo "copied .env -> $(target "$secrets") (mode 600; contents not shown)"
 }
 
+# One remote call reads every run's meta.json and asks sacct once about their job ids; the fit runs here
+# (job_sizing.py calibrate) and rewrites the local model file. Nothing is sent to Sherlock.
+cmd_calibrate() {
+  local bundle rc
+  # shellcheck disable=SC2016  # runs on Sherlock
+  bundle="$(remote "LC_ALL=C; runs=$(q "$work/runs")"'
+ids=""
+for d in "$runs"/[0-9]*-*; do
+  [ -f "$d/meta.json" ] || continue
+  printf "RUN %s\nMETA %s\n" "${d##*/}" "$(tr "\n" " " <"$d/meta.json")"
+  j=$(grep -o "\"job_id\":[[:space:]]*\"[0-9][0-9]*\"" "$d/meta.json" | head -n 1 | tr -dc 0-9)
+  [ -n "$j" ] && ids="$ids${ids:+,}$j"
+done
+[ -n "$ids" ] || exit 0
+rows=$(sacct -X -P -n -o JobID,State,ElapsedRaw,AllocCPUS -j "$ids") || { echo "sherlock: sacct failed" >&2; exit 1; }
+printf "%s\n" "$rows" | sed -n "s/^./SACCT &/p"')" || die "could not read the runs in $work/runs on $host"
+  printf '%s\n' "$bundle" | "$sizing_py" "$root/scripts/job_sizing.py" calibrate --model "$sizing_model"
+  rc=$?
+  case "$rc" in
+    0|2) return "$rc" ;;
+    *) die "calibrate failed (exit $rc from $sizing_py scripts/job_sizing.py; set SHERLOCK_PYTHON, or run uv sync)" ;;
+  esac
+}
+
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
-  push|status|secrets) [ $# -eq 0 ] || { echo "sherlock: $cmd takes no arguments" >&2; exit 2; } ;;
+  push|status|secrets|calibrate) [ $# -eq 0 ] || { echo "sherlock: $cmd takes no arguments" >&2; exit 2; } ;;
   log|fetch) [ $# -le 1 ] || { echo "sherlock: $cmd takes at most one RUN" >&2; exit 2; } ;;
-  submit) parse_submit "$@" ;;
-  setup) parse_submit "$@" setup ;;
+  submit|setup)
+    if [ "$cmd" = setup ]; then parse_submit "$@" setup; else parse_submit "$@"; fi
+    if [ -n "$free" ] && [ -z "$auto" ]; then
+      echo "sherlock: --free N sets the free cores --auto sizes an array for; add --auto, or drop --free." >&2
+      exit 2
+    fi
+    # Before the connection check and the push: a run that cannot be sized submits nothing.
+    if [ -n "$auto" ]; then size_job submit; fi ;;
+  plan) parse_submit "$@"; size_job text; exit 0 ;;
   help|-h|--help) usage; exit 0 ;;
   *) [ -n "$cmd" ] && echo "sherlock: unknown command '$cmd'" >&2; usage >&2; exit 2 ;;
 esac
@@ -332,5 +432,6 @@ case "$cmd" in
        log) cmd_log "${1:-}" ;;
        fetch) cmd_fetch "${1:-}" ;;
        secrets) cmd_secrets ;;
+       calibrate) cmd_calibrate ;;
      esac ;;
 esac

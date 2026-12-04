@@ -119,6 +119,11 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
     inside the 1.5x + 10 min limit. Without the one 16-core run from before the BLAS fix (2.4x its prediction):
     81.4 and 3.0383.
   - With it: the 30-generation job gets 2 cores (efficiency 75 % at 2, 49 % at 4), 500 x 3 gets 8 (63 %).
+  - Arrays follow the finish-time rule alone, as the spec says, so an 8-task 500 x 3 array gets 12 cores per task
+    (efficiency 47 %, all 96 cores at once, 27 min) because the default assumes all 160 `tdesilva` cores are free.
+    When the partition is busy, pass `--free N` (or `-c`). Implementation choices beyond the plan's rulings: a
+    one-task array is sized as one run; `calibrate` leaves an entry (and its date) alone when the refit gives the
+    same values from the same number of runs.
   - Memory 1.5 GB + 0.35 GB per worker covers every run's MaxRSS (1.2-1.5 GB at 1 core, 6.4-6.7 GB at 16); 500 x 3
     used no more than 30 generations, so memory does not grow with run length.
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year

@@ -25,12 +25,17 @@ Heavy runs and the WRDS data live on Stanford's Sherlock cluster. Open one SSH c
 ```bash
 scripts/sherlock setup                                        # build .venv on Sherlock and run the fast suite there
 scripts/sherlock submit --array 0-7 synthetic --generations 200  # options before the job name go to sbatch
+scripts/sherlock plan synthetic --vocab full --generations 500 --restarts 3  # cores, time, memory (offline)
+scripts/sherlock submit --auto synthetic --vocab full --generations 500 --restarts 3  # submit with that plan
 scripts/sherlock status                                       # squeue + recent sacct
 scripts/sherlock fetch                                        # newest run -> results/sherlock/<run>/
+scripts/sherlock calibrate                                    # refit jobs/sizing.json from finished runs
 ```
 
 Each run gets its own directory on `$GROUP_SCRATCH` with a snapshot of the code, the commit and uncommitted diff, and
 package versions. Design: [`docs/superpowers/specs/2026-12-03-sherlock-runs-design.md`](docs/superpowers/specs/2026-12-03-sherlock-runs-design.md).
+Job sizing (a measured model of run time by cores, `jobs/sizing.json`):
+[`docs/superpowers/specs/2026-12-04-job-sizing-design.md`](docs/superpowers/specs/2026-12-04-job-sizing-design.md).
 
 ## Synthetic experiment (no data or API key needed)
 
