@@ -22,8 +22,9 @@
 # Exit: 0 ok, 1 failure, 2 usage error (unknown command or job, --wait), 3 no SSH connection (run `ssh -fN sherlock`
 # in your own terminal; this script never triggers a password or Duo prompt).
 # Env: SHERLOCK_HOST (ssh alias, default sherlock). SHERLOCK_ROOT, SHERLOCK_WORK, SHERLOCK_SECRETS override the
-# project dir ($GROUP_HOME/projects/theory_induction), work dir ($GROUP_SCRATCH/theory_induction) and secrets file
-# ($HOME/.config/theory_induction/env), otherwise resolved on Sherlock. SHERLOCK_FETCH_DIR (default results/sherlock).
+# project dir ($GROUP_HOME/$USER/theory_induction), work dir ($GROUP_SCRATCH/$USER/theory_induction) and secrets file
+# ($HOME/.config/theory_induction/env), otherwise resolved on Sherlock (per-user dirs: the group top levels are
+# group-writable with the sticky bit, $GROUP_HOME/projects is the PI's own). SHERLOCK_FETCH_DIR (default results/sherlock).
 # SHERLOCK_LOCAL=1 (tests): every "remote" step runs on this machine, with sbatch/squeue/sacct from PATH.
 set -uo pipefail
 
@@ -81,9 +82,9 @@ resolve_paths() {
   if [ -z "$project" ] || [ -z "$work" ] || [ -z "$secrets" ]; then
     local d
     # shellcheck disable=SC2016  # expanded on Sherlock
-    d="$(remote 'printf "%s\n" "${GROUP_HOME:?}/projects/theory_induction" "${GROUP_SCRATCH:?}/theory_induction" "${HOME:?}/.config/theory_induction/env"' | tail -n 3)"
+    d="$(remote 'printf "%s\n" "${GROUP_HOME:?}/${USER:?}/theory_induction" "${GROUP_SCRATCH:?}/${USER:?}/theory_induction" "${HOME:?}/.config/theory_induction/env"' | tail -n 3)"
     [ "$(printf '%s\n' "$d" | grep -c '^/')" = 3 ] ||
-      die "could not resolve \$GROUP_HOME, \$GROUP_SCRATCH, \$HOME on $host; set SHERLOCK_ROOT, SHERLOCK_WORK, SHERLOCK_SECRETS"
+      die "could not resolve \$GROUP_HOME, \$GROUP_SCRATCH, \$USER, \$HOME on $host; set SHERLOCK_ROOT, SHERLOCK_WORK, SHERLOCK_SECRETS"
     [ -n "$project" ] || project="$(printf '%s\n' "$d" | sed -n 1p)"
     [ -n "$work" ] || work="$(printf '%s\n' "$d" | sed -n 2p)"
     [ -n "$secrets" ] || secrets="$(printf '%s\n' "$d" | sed -n 3p)"

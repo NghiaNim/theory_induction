@@ -20,7 +20,7 @@ has `--exclude`, `--exclude-from`, `--delete`, `--max-size`, `--files-from`, `-f
 
 - Sherlock rules (`/etc/agents/AGENTS.md`): every job template sets a time limit and partition; no polling loops;
   heavy work only inside jobs; envs not in scratch; no purge workarounds.
-- Defaults: project `$GROUP_HOME/projects/theory_induction`, work `$GROUP_SCRATCH/theory_induction`, secrets
+- Defaults: project `$GROUP_HOME/$USER/theory_induction`, work `$GROUP_SCRATCH/$USER/theory_induction`, secrets
   `$HOME/.config/theory_induction/env`, all resolved on Sherlock; host alias `sherlock`.
 - Never sent to Sherlock by `push` or the snapshot: `.env`, `f251988.pdf`, `data/`, `results/`, `external/`,
   `.venv/`, `.superpowers/`, `__pycache__/`, `.pytest_cache/`, whether or not `.gitignore` lists them.

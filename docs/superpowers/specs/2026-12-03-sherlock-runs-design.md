@@ -20,6 +20,8 @@ contained: nothing outside the project's own directories, nothing in the group's
   headless: pull 45 s / 64 MB, glibc 2.36, numpy 2.5.5 + pandas 3.1.2 from wheels.
 - Partitions: `tdesilva` (group: 5 nodes, 160 cores, up to 1 TB/node, 4 GPUs, 7 d, no queue at check time),
   `normal` (7 d), `gpu`, `bigmem`; `dev` is interactive only (no `sbatch`).
+- `$GROUP_HOME/projects` is the PI's private folder (`drwx------`); the group top levels are group-writable with the
+  sticky bit, so our files go in per-user dirs `$GROUP_HOME/$USER/` and `$GROUP_SCRATCH/$USER/`.
 - `$HOME` (15 GB) and `$GROUP_HOME` (1 TB, 574 GB used): hourly snapshots, off-site replication, never purged.
   `$SCRATCH`/`$GROUP_SCRATCH`: 100 TB, no backup, files purged 90 days after last modification.
 - Sherlock's rules for agents (`/etc/agents/AGENTS.md`, read each session): heavy work, installs and transfers in
@@ -41,11 +43,11 @@ contained: nothing outside the project's own directories, nothing in the group's
 
 | What | Where | Persistence |
 |---|---|---|
-| Code (incl. `.git`), `.venv`, job templates | `$GROUP_HOME/projects/theory_induction/` | snapshotted, replicated |
+| Code (incl. `.git`), `.venv`, job templates | `$GROUP_HOME/$USER/theory_induction/` | snapshotted, replicated |
 | Container image (`.sif`, ~65 MB) | `…/theory_induction/.image/` (push never touches it) | snapshotted; re-pullable by digest |
 | Raw WRDS tables (parquet, est. < 10 GB, to be measured) | `…/theory_induction/data/raw/` | snapshotted; re-pullable while the WRDS account lives |
 | Results worth keeping | `…/theory_induction/results/` and fetched to the laptop's `results/sherlock/` | snapshotted |
-| Run working dirs, rebuildable panels/feature matrices, uv cache | `$GROUP_SCRATCH/theory_induction/{runs,derived,cache}/` | purged after 90 d; nothing kept only here |
+| Run working dirs, rebuildable panels/feature matrices, uv cache | `$GROUP_SCRATCH/$USER/theory_induction/{runs,derived,cache}/` | purged after 90 d; nothing kept only here |
 | OpenRouter key | `$HOME/.config/theory_induction/env` (mode 600) | private home, never in job scripts or argv |
 
 **`scripts/sherlock` + `/sherlock`** (project skill), added to CLAUDE.md Commands:

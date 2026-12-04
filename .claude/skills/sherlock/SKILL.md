@@ -16,7 +16,7 @@ no purge workarounds; never share or store the user's credentials.
 
 | Command | Does |
 |---|---|
-| `push` | rsync the repo (with `.git`) to `$GROUP_HOME/projects/theory_induction`; never sends `.env`, data, results, `external/`, `.venv`, the paper PDF; leaves Sherlock's `data/`, `results/`, `.venv/` alone |
+| `push` | rsync the repo (with `.git`) to `$GROUP_HOME/$USER/theory_induction`; never sends `.env`, data, results, `external/`, `.venv`, the paper PDF; leaves Sherlock's `data/`, `results/`, `.venv/` alone |
 | `setup` | job: pull the pinned container image if missing, `uv sync --frozen` inside it, then the fast suite inside it |
 | `submit [SBATCH_OPTS] JOB [ARGS]` | pushes, snapshots the code into a new run dir, submits `jobs/JOB.sbatch` with ARGS; options before JOB go to sbatch (`--array 0-7`, `--time 08:00:00`, `--mem 16G`, `--dependency afterok:<id>`); refuses `--wait` |
 | `status` | one `squeue --me` and one `sacct` of recent jobs |
@@ -29,7 +29,7 @@ Duo are theirs to type; never ask for them).
 
 ## Runs
 
-A run lives in `$GROUP_SCRATCH/theory_induction/runs/<YYYYmmdd-HHMMSS>-<job>-<id>/`: `code/` (the snapshot the job
+A run lives in `$GROUP_SCRATCH/$USER/theory_induction/runs/<YYYYmmdd-HHMMSS>-<job>-<id>/`: `code/` (the snapshot the job
 runs, so later pushes don't change it), `job.sbatch`, `meta.json` (commit, dirty flag, args, sbatch options, job id),
 `code.diff`, `env.txt` (Python, packages, modules), `slurm-*.out`, `out/`.
 
@@ -42,7 +42,7 @@ runs, so later pushes don't change it), `job.sbatch`, `meta.json` (commit, dirty
 - **Sizing.** Before an array or a long run, do one small representative run and set `--time`/`--mem` from its
   Elapsed and MaxRSS.
 - **Keeping results.** Scratch is purged 90 days after last change and has no backup. Copy what matters to
-  `$GROUP_HOME/projects/theory_induction/results/` (in a job if large) and `fetch` it. Never touch files to keep them.
+  `$GROUP_HOME/$USER/theory_induction/results/` (in a job if large) and `fetch` it. Never touch files to keep them.
 
 ## Adding a job
 
