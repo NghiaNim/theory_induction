@@ -11,10 +11,14 @@ or target says what "right" looks like and you have watched it fail.
 
 ```bash
 uv sync
-uv run pytest -m "not slow" -W error::RuntimeWarning   # fast suite, ~15 s, must stay green and under 2 min
-uv run pytest -m slow                                   # search recovery + multi-round experiment, ~11 min
+scripts/eval                              # fast suite (-m "not slow"), ~20 s, must stay green and under 2 min
+scripts/eval slow                         # search recovery + multi-round experiment, ~11 min: run in the background
+scripts/eval tests/test_fit.py::test_x    # just these evals; any pytest args. `fast ARGS` / `slow ARGS` narrow a suite
 uv run python scripts/run_synthetic_experiment.py --rounds 2 --generations 30 --restarts 2
 ```
+
+`/eval` wraps `scripts/eval`. Every mode keeps `-W error::RuntimeWarning`; full output lands in `results/evals/`
+and the summary names the log. Don't call `uv run pytest` directly.
 
 ## Eval layers (use the cheapest one that can fail)
 
@@ -28,9 +32,13 @@ uv run python scripts/run_synthetic_experiment.py --rounds 2 --generations 30 --
 
 ## How to extend
 
-1. State the claim as a test: a planted mechanism (new `PlantedSpec` term), a paper number (new YAML target), or
-   a semantic property. Run it and see it fail for the right reason.
-2. Implement the smallest change; run the fast suite; run `-m slow` for anything touching search.
+The main agent writes evals and dispatches; subagents make them pass (full loop in `~/.claude/CLAUDE.md`).
+
+1. Main agent: state the claim as a test: a planted mechanism (new `PlantedSpec` term), a paper number (new YAML
+   target), or a semantic property. `/eval <id>`, see it fail for the right reason, commit the eval, `scripts/eval pin`.
+2. Subagent: implement the smallest change until `scripts/eval <id>` and `scripts/eval` pass; anything touching
+   search also needs `scripts/eval slow`. Don't commit, and never edit eval files: `tests/`, `evals/`, `synth.py`,
+   `paper_theories.py`, `targets.py` (the `eval_paths` list in `scripts/eval`).
 3. Record judgment calls (what you decided, why, the cost if wrong) in `docs/replication/decisions.md`.
 
 ## Hard-won rules

@@ -11,3 +11,6 @@ results/
 
 # Unreleased working paper: keep local, the repo is public
 f251988.pdf
+
+# Secrets (OpenRouter key etc.)
+.env

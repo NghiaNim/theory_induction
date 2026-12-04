@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Run evals; full pytest output goes to a log, the terminal gets a short summary.
+# Spec: docs/superpowers/specs/2026-12-02-eval-loop-design.md
+#
+#   scripts/eval                   fast suite (-m "not slow")
+#   scripts/eval slow              slow suite (-m slow); tens of minutes, run it in the background
+#   scripts/eval fast|slow ARGS    that suite narrowed by pytest ARGS (files, -k ...)
+#   scripts/eval ARGS              exactly the pytest ARGS, no marker filter (test ids, files, -k ...)
+#   scripts/eval pin               record HEAD as the eval base (run right after committing new evals)
+#
+# Summary: every FAILED/ERROR line from pytest's short summary (untruncated, at most $max_lines), an ERROR line for
+# usage errors / interrupts / internal errors / nothing collected, pytest's final count line with the log path, and
+# the eval files ($eval_paths) that differ from the eval base (refs/eval/base if pinned, else HEAD).
+# Exit code is pytest's. Env (for tests): EVAL_LOG_DIR (default results/evals), EVAL_GIT_ROOT (default this repo).
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root" || exit 1
+log_dir="${EVAL_LOG_DIR:-$root/results/evals}"
+git_root="${EVAL_GIT_ROOT:-$root}"
+max_lines=20
+# Eval definitions a subagent must not touch (CLAUDE.md "Eval layers"): tests, targets, planted data, frozen theories.
+eval_paths="tests evals src/theory_induction/synth.py src/theory_induction/paper_theories.py src/theory_induction/targets.py"
+
+if [ "${1:-}" = pin ]; then
+  git -C "$git_root" update-ref refs/eval/base HEAD || exit 1
+  echo "eval base pinned at $(git -C "$git_root" rev-parse --short HEAD)"
+  exit 0
+fi
+
+mode="${1:-fast}"
+if [ "$mode" = fast ] || [ "$mode" = slow ]; then
+  [ $# -gt 0 ] && shift
+  label="$mode"
+  if [ "$mode" = fast ]; then marker="not slow"; else marker="slow"; fi
+  set -- -m "$marker" "$@"
+else
+  label="pytest"
+  for arg in "$@"; do
+    case "$arg" in -*) ;; *) label="$arg"; break ;; esac
+  done
+  label="${label##*/}"
+  label="${label/.py/}"
+  label="${label//::/.}"
+  label="$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-40)"
+fi
+
+mkdir -p "$log_dir"
+log="$log_dir/$(date +%Y%m%d-%H%M%S)-$label-$$.log"
+# -vv: pytest only leaves summary messages untruncated at verbosity >= 2.
+uv run pytest -vv -W error::RuntimeWarning "$@" >"$log" 2>&1
+rc=$?
+cp "$log" "$log_dir/latest.log"
+
+# Only pytest's short summary counts: captured output above it can also start with "ERROR".
+problems="$(awk '/^=+ short test summary info =+$/ { s = 1; next } s && /^(FAILED|ERROR) /' "$log")"
+if [ -n "$problems" ]; then
+  printf '%s\n' "$problems" | head -n "$max_lines"
+  n=$(printf '%s\n' "$problems" | wc -l | tr -d ' ')
+  [ "$n" -gt "$max_lines" ] && echo "... and $((n - max_lines)) more FAILED/ERROR lines in the log"
+fi
+case "$rc" in
+  2) echo "ERROR: interrupted (exit 2); results are partial" ;;
+  3) echo "ERROR: internal error (exit 3): $(grep '^INTERNALERROR>' "$log" | tail -n 1)" ;;
+  # At -vv a usage error lands on the "collecting ... " line.
+  4) grep -E '^(collecting \.\.\. )?ERROR: ' "$log" | sed 's/^collecting \.\.\. //' ;;
+  5) echo "ERROR: no tests collected" ;;
+esac
+counts="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1 | sed -E 's/^=+ //; s/ =+$//')"
+echo "$counts · log: $log"
+
+if base="$(git -C "$git_root" rev-parse -q --verify refs/eval/base 2>/dev/null)"; then
+  against="eval base $(git -C "$git_root" rev-parse --short "$base")"
+else
+  base=HEAD against=HEAD
+fi
+# shellcheck disable=SC2086  # eval_paths is a list of pathspecs
+changed="$( { git -C "$git_root" diff --name-only "$base" -- $eval_paths
+              git -C "$git_root" ls-files --others --exclude-standard -- $eval_paths; } 2>/dev/null | sort -u | tr '\n' ' ')"
+[ -n "$changed" ] && echo "eval files changed vs $against: ${changed% }"
+exit "$rc"
