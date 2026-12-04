@@ -121,9 +121,11 @@ Fixture model used by the tests (`FIXTURE`): policy as above; synthetic speedup
 **Interfaces (produces):**
 - `class SizingError(ValueError)`
 - `@dataclass(frozen=True) class Shape: rounds: int; generations: int; restarts: int; pop: int; vocab: str`
-- `SYNTHETIC_OPTIONS: tuple[str, ...]`: every long option of `scripts/run_synthetic_experiment.py`
+- `SYNTHETIC_OPTIONS: tuple[str, ...]`: every long option of `scripts/run_synthetic_experiment.py`, spelled with
+  its dashes (`"--firms"`, …), without `--help`
 - `load_model(path=REPO / "jobs" / "sizing.json") -> dict`
-- `parse_job_args(job: str, args: list[str]) -> Shape | None` (None: job without a model)
+- `parse_job_args(job: str, args: list[str], *, allow_jobs: bool = False) -> Shape | None` (None: job without a
+  model; `--jobs` raises `SizingError` unless `allow_jobs`, which `calibrate` uses)
 - `parse_array(spec: str) -> tuple[int, int | None]`: (tasks, throttle)
 - `workers(cpus: int) -> int`; `estimate_s(model, job, shape, cpus) -> float`; `mem_gb(model, job, cpus) -> int`;
   `time_limit(model, estimate: float) -> str`
@@ -198,7 +200,8 @@ or `null` without `--auto`). Bash maps the caller's `-c/--cpus-per-task`, `-t/--
     model`.
   - `test_free_needs_auto`: `submit --free 32 synthetic` exits 2 and calls no sbatch.
 - [ ] **Implement:** `--auto`/`--free` parsed in `parse_submit` and kept out of `opts`; `plan` runs before
-      `need_connection`; `--auto` runs the protocol after parsing and before `cmd_submit`, appends `OPT` lines to
+      `need_connection`; `usage` prints the header up to its first bare `#` line, so `plan`, `--auto`, `--free`,
+      `calibrate` and `SHERLOCK_SIZING` go in that block; `--auto` runs the protocol after parsing and before `cmd_submit`, appends `OPT` lines to
       `opts` and `ARG` lines to `args`, echoes `SAY` lines, and puts `META` into the meta json as `"sizing"`; a
       protocol exit 2 exits 2 before anything is pushed. Document `plan`, `--auto`, `--free`, `calibrate`,
       `SHERLOCK_SIZING` and `SHERLOCK_PYTHON` in the usage header.
@@ -212,7 +215,8 @@ or `null` without `--auto`). Bash maps the caller's `-c/--cpus-per-task`, `-t/--
 **Interfaces (produces):**
 - `calibrate(model: dict, bundle: str, today: str) -> tuple[dict, list[str]]`: the new model and report lines.
 - CLI `job_sizing.py calibrate [--model PATH] [--today YYYY-MM-DD]`: bundle on stdin; rewrites the model file
-  (`json.dumps(indent=2)` + newline) only if a value changed; prints the report.
+  (`json.dumps(indent=2)` + newline) only if a value changed; prints the report, then a last line
+  `updated <path>: review and commit it` or `unchanged <path>`. Entries that cannot be fitted stay exactly as they were.
 - Bundle (from `scripts/sherlock calibrate`): per run dir `RUN <run_id>` and `META <meta.json on one line>`; then
   `SACCT <JobID>|<State>|<ElapsedRaw>|<AllocCPUS>` lines from one `sacct -X -P -n -o
   JobID,State,ElapsedRaw,AllocCPUS -j <ids>` call.

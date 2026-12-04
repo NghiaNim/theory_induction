@@ -347,3 +347,154 @@ def test_missing_ssh_master_gives_clear_error(sh):
                        stdin=subprocess.DEVNULL, timeout=30)
     assert r.returncode == 3
     assert "ssh -fN" in r.stdout + r.stderr
+
+
+# ---- plan, submit --auto, calibrate (docs/superpowers/plans/2026-12-04-job-sizing.md) ----
+# The fixture model (tests/sizing_fixture.json) sizes 2 rounds x 500 generations x 3 restarts at 8 cores,
+# 01:12:00 and 6G (worked out in tests/test_job_sizing.py).
+
+SIZING_FIXTURE = REPO / "tests" / "sizing_fixture.json"
+SIZED = {"SHERLOCK_SIZING": str(SIZING_FIXTURE)}
+S500_ARGS = ["--vocab", "full", "--generations", "500", "--restarts", "3"]
+
+
+def before_script(call, run_dir):
+    return call[:call.index(str(run_dir / "job.sbatch"))]
+
+
+def count_opt(before, long, short):
+    return sum(a == long or a.startswith(long + "=") or a == short or (a.startswith(short) and len(a) > 2)
+               for a in before)
+
+
+def test_usage_lists_sizing_commands(sh):
+    r = sh.run("help")
+    assert r.returncode == 0
+    for word in ["plan", "--auto", "--free", "calibrate", "SHERLOCK_SIZING"]:
+        assert word in r.stdout, word
+
+
+def test_plan_needs_no_connection(sh):
+    env = {k: v for k, v in sh.env.items() if k != "SHERLOCK_LOCAL"}
+    env.update(SHERLOCK_HOST="no-such-host.invalid", **SIZED)
+    r = subprocess.run([str(SCRIPT), "plan", "synthetic", *S500_ARGS], cwd=REPO, env=env, capture_output=True,
+                       text=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "sbatch: --cpus-per-task=8 --time=01:12:00 --mem=6G" in r.stdout.splitlines(), r.stdout
+    assert sh.sbatch_calls() == []
+
+
+def test_submit_auto_sets_cpus_time_mem(sh):
+    _, run_dir = sh.submitted(sh.run("submit", "--auto", "synthetic", *S500_ARGS, env=SIZED))
+    call = sh.sbatch_calls()[0]
+    before = before_script(call, run_dir)
+    for opt in ["--cpus-per-task=8", "--time=01:12:00", "--mem=6G"]:
+        assert before.count(opt) == 1, before
+    assert count_opt(before, "--cpus-per-task", "-c") == 1 and count_opt(before, "--time", "-t") == 1
+    assert not any(a.startswith(("--auto", "--free")) for a in call), call
+    _, job_args = split_call(call, run_dir / "job.sbatch")
+    assert job_args == S500_ARGS
+    meta = json.loads((run_dir / "meta.json").read_text())
+    assert (meta["sizing"]["cpus"], meta["sizing"]["estimate_s"]) == (8, 2455)
+    assert "--auto" not in meta["sbatch_opts"] and "--cpus-per-task=8" in meta["sbatch_opts"]
+
+
+def test_submit_auto_keeps_explicit_options(sh):
+    r = sh.run("submit", "--auto", "--cpus-per-task", "6", "--time", "00:30:00", "synthetic", *S500_ARGS, env=SIZED)
+    _, run_dir = sh.submitted(r)
+    call = sh.sbatch_calls()[0]
+    before = before_script(call, run_dir)
+    assert count_opt(before, "--cpus-per-task", "-c") == 1 and count_opt(before, "--time", "-t") == 1, before
+    opts, _ = split_call(call, run_dir / "job.sbatch")
+    assert (opts["--cpus-per-task"], opts["--time"], opts["--mem"]) == ("6", "00:30:00", "5G")
+    assert "below" in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("cpus", [["-c", "6"], ["-c6"], ["--cpus-per-task=6"], ["--cpus-per-task", "6"]])
+def test_submit_auto_reads_every_cpus_spelling(sh, cpus):
+    _, run_dir = sh.submitted(sh.run("submit", "--auto", *cpus, "synthetic", *S500_ARGS, env=SIZED))
+    before = before_script(sh.sbatch_calls()[0], run_dir)
+    assert count_opt(before, "--cpus-per-task", "-c") == 1, before
+    assert "--time=01:38:00" in before and "--mem=5G" in before, before
+
+
+def test_submit_auto_array_uses_free_cores(sh):
+    r = sh.run("submit", "--auto", "--free", "32", "--array", "0-29", "synthetic", *S500_ARGS, env=SIZED)
+    _, run_dir = sh.submitted(r)
+    call = sh.sbatch_calls()[0]
+    before = before_script(call, run_dir)
+    assert "--cpus-per-task=1" in before, before
+    assert "--free" not in before and "32" not in before, before
+    opts, _ = split_call(call, run_dir / "job.sbatch")
+    assert opts["--array"] == "0-29"
+    assert json.loads((run_dir / "meta.json").read_text())["sizing"]["tasks"] == 30
+
+
+def test_submit_auto_16_cores_runs_15_workers(sh):
+    _, run_dir = sh.submitted(sh.run("submit", "--auto", "-c", "16", "synthetic", *S500_ARGS, env=SIZED))
+    call = sh.sbatch_calls()[0]
+    opts, job_args = split_call(call, run_dir / "job.sbatch")
+    assert job_args == S500_ARGS + ["--jobs", "15"]
+    assert opts["--mem"] == "9G"
+    meta = json.loads((run_dir / "meta.json").read_text())
+    assert meta["args"] == S500_ARGS + ["--jobs", "15"] and meta["sizing"]["workers"] == 15
+
+
+def test_submit_without_auto_records_null_sizing(sh):
+    _, run_dir = sh.submitted(sh.run("submit", "synthetic", *S500_ARGS, env=SIZED))
+    meta = json.loads((run_dir / "meta.json").read_text())
+    assert "sizing" in meta and meta["sizing"] is None
+    before = before_script(sh.sbatch_calls()[0], run_dir)
+    assert count_opt(before, "--cpus-per-task", "-c") == 0 and count_opt(before, "--time", "-t") == 0
+    assert not any(a.startswith("--mem") for a in before), before
+
+
+def test_submit_auto_too_long_submits_nothing(sh):
+    r = sh.run("submit", "--auto", "synthetic", "--vocab", "full", "--generations", "1000000", env=SIZED)
+    assert r.returncode == 2
+    assert "7 days" in r.stdout + r.stderr
+    assert sh.sbatch_calls() == []
+    assert not (sh.work / "runs").exists() or not any((sh.work / "runs").iterdir())
+    assert not (sh.project / "scripts").exists(), "nothing is pushed when the plan fails"
+
+
+def test_submit_auto_job_without_model(sh):
+    r = sh.run("submit", "--auto", "setup", env=SIZED)
+    _, run_dir = sh.submitted(r)
+    before = before_script(sh.sbatch_calls()[0], run_dir)
+    assert count_opt(before, "--cpus-per-task", "-c") == 0 and count_opt(before, "--time", "-t") == 0
+    assert not any(a.startswith("--mem") for a in before), before
+    assert "no sizing model" in r.stdout
+    assert json.loads((run_dir / "meta.json").read_text())["sizing"] is None
+
+
+def test_free_needs_auto(sh):
+    r = sh.run("submit", "--free", "32", "synthetic", env=SIZED)
+    assert r.returncode == 2
+    assert "--auto" in r.stdout + r.stderr
+    assert sh.sbatch_calls() == []
+
+
+def test_calibrate_collects_meta_and_sacct(sh, tmp_path):
+    model = tmp_path / "sizing.json"
+    model.write_text(SIZING_FIXTURE.read_text())
+    runs = sh.work / "runs"
+    for run_id, gens, job_id in [("20261204-000001-synthetic-aaaaaa", 34, "101"),
+                                 ("20261204-000004-synthetic-dddddd", 349, "104")]:
+        args = ["--vocab", "full", "--rounds", "2", "--generations", str(gens), "--restarts", "1"]
+        meta = {"run_id": run_id, "job": "synthetic", "args": args, "sbatch_opts": [], "job_id": job_id}
+        write_out(runs / run_id, "meta.json", json.dumps(meta, indent=2).splitlines())
+    (runs / "20261204-000009-synthetic-nometa").mkdir()  # submit failed before meta.json: skipped
+    rows = tmp_path / "sacct-rows"
+    rows.write_text("101|COMPLETED|170|1\n104_0|COMPLETED|730|2\n104_1|COMPLETED|730|2\n")
+    fake = sh.tmp / "bin" / "sacct"
+    fake.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$FAKE_LOG/sacct.args"\ncat "$FAKE_SACCT_ROWS"\n')
+    fake.chmod(0o755)
+    r = sh.run("calibrate", env={"SHERLOCK_SIZING": str(model), "FAKE_SACCT_ROWS": str(rows)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    e = json.loads(model.read_text())["jobs"]["synthetic"]["vocab"]["full"]
+    assert e["fixed_s"] == pytest.approx(30, abs=0.05) and e["seconds_per_generation"] == pytest.approx(2.0, abs=1e-3)
+    assert "review and commit" in r.stdout
+    argv = (sh.calls / "sacct.args").read_text().splitlines()
+    assert "-X" in argv and "-P" in argv and "-n" in argv
+    assert set(argv[argv.index("-j") + 1].split(",")) == {"101", "104"}, argv

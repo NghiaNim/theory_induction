@@ -107,6 +107,20 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   ~5x on 8 workers. Parallel final scoring is kept (correct, small gain); splitting the slowest fit's 3 starts is
   possible but not worth it now.
 - **Next:** size jobs from this model (`docs/superpowers/specs/2026-12-04-job-sizing-design.md`).
+- **Job sizing model** (`jobs/sizing.json`, plan `docs/superpowers/plans/2026-12-04-job-sizing.md`):
+  - Search speedup by workers, job 54729909 (one AMD Siena node, full vocabulary, 2 rounds x 30 generations, one
+    run per worker count in a 16-core allocation): search wall 259.5 / 135.6 / 75.6 / 49.4 / 44.4 / 45.4 s at
+    1 / 2 / 4 / 8 / 12 / 15 workers, so 1.914 / 3.433 / 5.253 / 5.845 / 5.716x. Efficiency at 12 workers is 49 %,
+    so long runs stop at 8 cores. Final scoring 54.8 s on one core, 45-46 s with workers.
+  - `fixed_s` 83.8 and `seconds_per_generation` 3.0331: weighted least squares (weights 1/T^2) over all 57
+    completed full-vocabulary synthetic runs to 2026-12-04, as `calibrate` will do. Seconds per generation fall as
+    runs get longer (about 4.1 s at 30 generations, 2.9 s at 500, our reading: more repeated candidates hit the
+    cache), so the fit splits the difference: median error 12 %, largest under-estimate 1.38x (a 200 x 3 seed),
+    inside the 1.5x + 10 min limit. Without the one 16-core run from before the BLAS fix (2.4x its prediction):
+    81.4 and 3.0383.
+  - With it: the 30-generation job gets 2 cores (efficiency 75 % at 2, 49 % at 4), 500 x 3 gets 8 (63 %).
+  - Memory 1.5 GB + 0.35 GB per worker covers every run's MaxRSS (1.2-1.5 GB at 1 core, 6.4-6.7 GB at 16); 500 x 3
+    used no more than 30 generations, so memory does not grow with run length.
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
   (full scans per date range), versus seconds for IBES; the pull is split across parallel jobs (resumable).
 

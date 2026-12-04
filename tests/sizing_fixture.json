@@ -1,0 +1,35 @@
+{
+  "policy": {
+    "efficiency_floor": 0.5,
+    "max_cpus": 16,
+    "free_cpus": 160,
+    "time_factor": 1.5,
+    "time_pad_s": 600,
+    "mem_factor": 1.3,
+    "max_time_s": 604800
+  },
+  "jobs": {
+    "synthetic": {
+      "speedup": {
+        "1": 1.0,
+        "2": 2.0,
+        "4": 3.5,
+        "8": 5.0,
+        "12": 5.0,
+        "15": 4.0
+      },
+      "mem_gb": {
+        "base": 1.5,
+        "per_worker": 0.35
+      },
+      "vocab": {
+        "full": {
+          "fixed_s": 50.0,
+          "seconds_per_generation": 4.0,
+          "runs": 0,
+          "calibrated": null
+        }
+      }
+    }
+  }
+}
