@@ -74,6 +74,26 @@ may wrap the surprise column in any chain of `dead(` and `sign(` (not `abs(`, wh
 bad news). v1 verdicts above stand. Arm C (500 × 3) is scored under v2; because v2 was informed by arm B, 200 × 3 is
 re-run on fresh seeds 8–15 and adopted only if that run passes v2. Outcome: _pending_.
 
+## Cluster performance (measured on Sherlock, 2026-12-04)
+
+- **One BLAS thread for the whole run.** numpy's and scipy's OpenBLAS copies start at the allocation's core count
+  despite `OMP_NUM_THREADS=1`; `run_search`'s `threadpool_limits(1)` restored that on exit, so the final fold-5
+  scoring spun 16 threads (CPU/wall 14.5, same result and wall time as 1.0). Fixed: `run_synthetic_experiment.py`
+  holds `threadpool_limits(1)` for the whole run, jobs set `OPENBLAS_NUM_THREADS=1`; `test_blas_threads.py`.
+- **Not memory bandwidth:** 1/4/8 independent processes on one Sapphire Rapids node cost 15.9 ms per fit each.
+- **Core sweep** (full vocabulary, 2 rounds x 30 generations, one restart, AMD Siena nodes, after the fix): wall
+  343 / 213 / 149 / 129 / 120 / 124 / 119 s at 1 / 2 / 4 / 6 / 8 / 12 / 16 cores; total CPU flat at 325-355 s; peak
+  memory 1.5 GB + ~0.3 GB per worker. Fits wall = 83 s + 260 s / cores: the 83 s is mostly the final fold-5 scoring
+  (12 fits, serial) plus worker start-up per search, so this job tops out near 4x. Efficiency 81 % at 2 cores,
+  58 % at 4, 36 % at 8.
+- **Search alone** (one round, 30 generations, Sapphire Rapids): 107 / 31.5 / 22.6 / 27.7 s at 1 / 4 / 8 / 16 workers;
+  at 16 workers on 16 cores fits wait for a core (fit wall / fit CPU 1.68), so use fewer workers than cores there.
+- **Next:** parallel final scoring (the 12 fits are independent), one worker pool per run instead of per search,
+  parallel restarts; then size jobs from this model (estimate serial time, pick cores where efficiency stays
+  reasonable, time limit with margin).
+- **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
+  (full scans per date range), versus seconds for IBES; the pull is split across parallel jobs (resumable).
+
 ## Cleanup considered and not done
 
 - **Unit algebra in `UnitsGate`** works on strings, with name allow-lists for exp/log; it gives inconsistent verdicts
