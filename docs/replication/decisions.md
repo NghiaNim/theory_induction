@@ -55,7 +55,14 @@ App. C.2; reruns under new seeds, fn 26).
 A budget is adopted for real-data search if, on all 8 seeds: (1) gap closed ≥ 0.95; (2) a round finds the
 worst-recent-return term (`agg_min(WALK__ret_t, …)`); (3) in ≥ 7/8 seeds a separate round finds a sticky-family
 term switched by a bad-news variable. Expected to remain under any budget (units-only gate, see Known gaps):
-merged terms and near-constant extra factors. Outcome: _pending_.
+merged terms and near-constant extra factors.
+
+Scoring, fixed 2026-12-04 before any arm's results were read (`scripts/summarize_synthetic.py`): *return term* =
+a round whose formula contains `agg_min(WALK__ret_t`; *sticky with a bad-news switch* = a round whose formula
+contains `WALK__theory_sticky_q` or `theory_sticky_q_b`, a `gate(`/`sgate(` whose first argument is (optionally
+inside `dead(`) a last-surprise column (`fe_q_b<k>qtr` or `theory_adaptive_q_b<k>qtr`), and no `agg_min(WALK__ret_t`
+(a separate term, not merged). On the baseline this gives seeds 0, 2, 4, 5, 6 (5/8), as read by hand.
+Outcome: _pending_.
 
 ## Cleanup considered and not done
 
