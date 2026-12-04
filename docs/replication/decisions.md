@@ -93,9 +93,14 @@ the adopted search budget for real data; 200 × 3 (about half the cost) replaces
   58 % at 4, 36 % at 8.
 - **Search alone** (one round, 30 generations, Sapphire Rapids): 107 / 31.5 / 22.6 / 27.7 s at 1 / 4 / 8 / 16 workers;
   at 16 workers on 16 cores fits wait for a core (fit wall / fit CPU 1.68), so use fewer workers than cores there.
-- **Next:** parallel final scoring (the 12 fits are independent), one worker pool per run instead of per search,
-  parallel restarts; then size jobs from this model (estimate serial time, pick cores where efficiency stays
-  reasonable, time limit with margin).
+- **Clean phase breakdown** (after the BLAS fix and parallel final scoring; Siena, same job): 1 core 317 s =
+  panel 2 + search 260 + final scoring 55; 8 workers 98 s = panel 2 + search 50 (**5.2x**) + final scoring 45.5
+  (1.2x: bounded by its slowest single fit, ~40 s, not by the number of fits). The earlier reading that the 83 s
+  floor was "the 12 final fits" came from a run with the BLAS bug and was wrong about the mechanism. For long runs
+  (500 x 3: ~13,000 s of serial search) the fixed ~50 s of scoring is negligible, so their speedup is the search's:
+  ~5x on 8 workers. Parallel final scoring is kept (correct, small gain); splitting the slowest fit's 3 starts is
+  possible but not worth it now.
+- **Next:** size jobs from this model (`docs/superpowers/specs/2026-12-04-job-sizing-design.md`).
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
   (full scans per date range), versus seconds for IBES; the pull is split across parallel jobs (resumable).
 
