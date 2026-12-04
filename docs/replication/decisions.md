@@ -124,6 +124,9 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
     When the partition is busy, pass `--free N` (or `-c`). Implementation choices beyond the plan's rulings: a
     one-task array is sized as one run; `calibrate` leaves an entry (and its date) alone when the refit gives the
     same values from the same number of runs.
+  - First auto-sized run (job 54736918, 2 rounds x 30 generations, full vocabulary): planned 2 cores, 15 min,
+    3G, estimate 182 s; took 203 s (1.12x) and 2.2 GB on a Siena node. `calibrate` on the real history gave
+    the same fit as the hand fit above (3.0332 s per generation after rounding the speedups).
   - Memory 1.5 GB + 0.35 GB per worker covers every run's MaxRSS (1.2-1.5 GB at 1 core, 6.4-6.7 GB at 16); 500 x 3
     used no more than 30 generations, so memory does not grow with run length.
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
