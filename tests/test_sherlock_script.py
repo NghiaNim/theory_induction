@@ -275,6 +275,18 @@ def test_setup_submits_setup_job(sh):
     assert len(sh.sbatch_calls()) == 1
 
 
+def test_py_job_runs_a_repo_script_from_the_run_snapshot(sh):
+    """`submit py scripts/X.py ARGS`: one generic job for short stages (e.g. training the gate)."""
+    text = (REPO / "jobs" / "py.sbatch").read_text()
+    assert '"$RUN_DIR/code/$script"' in text and 'PYTHONPATH="$RUN_DIR/code/src"' in text
+    assert "scripts/*" in text  # only repo scripts, never an arbitrary path
+    r = sh.run("submit", "py", "scripts/train_gate.py", "--labels", "/x/labels.jsonl", "--out", "out/gate.pkl")
+    run_id, run_dir = sh.submitted(r)
+    args = sh.sbatch_calls()[-1]
+    assert args[-4:] == ["--labels", "/x/labels.jsonl", "--out", "out/gate.pkl"]
+    assert "scripts/train_gate.py" in args
+
+
 def test_every_job_template_sets_time_and_partition():
     templates = sorted((REPO / "jobs").glob("*.sbatch"))
     assert {t.stem for t in templates} >= {"setup", "synthetic"}
