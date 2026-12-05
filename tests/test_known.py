@@ -14,7 +14,7 @@ def data():
     df = pd.DataFrame({c: rng.normal(size=n) for c in ALL_FIVE})
     df.loc[rng.random(n) < 0.1, "theory_constant_gain_q_b0qtr"] = np.nan  # zero-filled (Table A4)
     y = 0.5 * df["theory_sticky_q_b0qtr"] + 0.2 * df["theory_adaptive_q_b0qtr"] + rng.normal(0, 1, n)
-    y = y.to_numpy()
+    y = y.to_numpy().copy()  # to_numpy() can be a read-only view under copy-on-write
     y[rng.random(n) < 0.05] = np.nan
     folds = rng.integers(0, 6, n)
     return df, y, folds
