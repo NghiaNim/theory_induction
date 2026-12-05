@@ -30,7 +30,7 @@ scripts/sherlock submit theories --panel P --raw R --out out/panel_full.parquet 
 scripts/sherlock submit mhat --panel P --out out/panel_mhat.parquet        # black box + mhat_report.json (K3/K4/S1)
 scripts/sherlock submit figure11 --panel P --out out --published           # Figure 11 with the paper's ten theories (stage 3)
 scripts/sherlock submit labels --panel P --prompts DIR --out F --n N --budget USD   # LLM labels (paid; key via `secrets`)
-uv run python scripts/train_gate.py --labels F --out gate.pkl              # RF bindability proxy + gate_report.json (S2)
+scripts/sherlock submit py scripts/train_gate.py --labels F --out out/gate.pkl  # RF bindability proxy + gate_report.json (S2)
 scripts/sherlock submit induction --panel P --gate G --prompts DIR --out out --budget USD  # induction rounds -> theories.json
 scripts/sherlock submit figure11 --panel P --out out --theories theories.json         # our Figure 11 (stage 7)
 ```
