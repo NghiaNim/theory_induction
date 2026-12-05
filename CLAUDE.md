@@ -79,4 +79,10 @@ The main agent writes evals and dispatches; subagents make them pass (full loop 
 ## Docs
 
 `docs/replication/requirements.md` (what the paper specifies vs. leaves open, blockers, targets) ·
-`docs/replication/decisions.md` (rulings and known gaps) · `docs/superpowers/` (workstream 1 design and plan).
+`docs/replication/decisions.md` (rulings and known gaps) · `docs/superpowers/` (designs and plans) ·
+`docs/log/` (the work log).
+
+**Work log (rule):** every piece of work goes into `docs/log/YYYY-MM-DD.md`, one file per day, indexed in
+`docs/log/README.md`: what was done, the numbers, decisions (pointing to `decisions.md`), and evidence (commits, run
+IDs, job IDs). Append after each batch of work (a background agent can write it), commit, and push with the rest.
+Public repo: no secrets, IP addresses, emails, or WRDS rows.

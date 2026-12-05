@@ -129,6 +129,18 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
     the same fit as the hand fit above (3.0332 s per generation after rounding the speedups).
   - Memory 1.5 GB + 0.35 GB per worker covers every run's MaxRSS (1.2-1.5 GB at 1 core, 6.4-6.7 GB at 16); 500 x 3
     used no more than 30 generations, so memory does not grow with run length.
+- **Long-run core experiment (set 2026-12-05, before the runs).** Question (the open array-policy question): for
+  long runs, how many cores per task? The speedup table above was measured on 30-generation runs; 500 x 3 runs
+  are ~100x longer and spend a larger share of time in the parallel search, so their curve may differ.
+  Arms: the adopted budget (full vocabulary, 2 rounds, 500 generations x 3 restarts) on fresh seeds 8-15 as
+  three arrays at `-c 1`, `-c 8`, `-c 12`, all pinned to one CPU type. Same seeds, so the arms do identical work
+  (`tests/test_search_parallel.py`); reports that differ void the timing comparison until explained. Per seed:
+  speedup S(c) = T(1)/T(c), efficiency E(c) = S(c)/c; per arm: makespan and core-hours.
+  Rules: (1) arrays get no more cores per task than the largest c with measured long-run E >= 0.5 (the
+  single-run floor); the finish-time rule then works within that cap. (2) If the long-run speedups at 8 or 12
+  differ from `jobs/sizing.json` by more than 10%, the table is refit from these runs. (3) The 1-core arm is also
+  the fresh-seed check of 500 x 3, scored under rule v2 (adopted budget stays if it passes; if not, recorded
+  as a second read with its misses).
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
   (full scans per date range), versus seconds for IBES; the pull is split across parallel jobs (resumable).
 
