@@ -1,0 +1,19 @@
+#!/bin/bash
+#SBATCH -p tdesilva,normal
+#SBATCH -t 02:00:00
+#SBATCH -c 4
+#SBATCH --mem 32G
+#SBATCH --mail-type END,FAIL
+# Stages 3 and 7 of docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md: score the known theories, their
+# combination and the published (--published) or induced (--theories FILE) theories on fold 5 and draw Figure 11,
+# run in the image from this run's code snapshot.
+#   scripts/sherlock submit figure11 --panel PANEL_FULL.parquet --out out --published
+# ARGS go to scripts/figure11.py unchanged; relative paths resolve in the run dir (the job runs from $RUN_DIR).
+# OpenMP threads, one per core given to the job.
+set -eo pipefail
+
+source "${RUN_DIR:?submit with scripts/sherlock}/code/jobs/_env.sh"
+mkdir -p "$RUN_DIR/out"
+cd "$RUN_DIR"
+in_image env PYTHONPATH="$RUN_DIR/code/src" OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}" "$PROJECT/.venv/bin/python" \
+  "$RUN_DIR/code/scripts/figure11.py" "$@"

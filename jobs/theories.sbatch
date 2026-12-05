@@ -6,7 +6,8 @@
 #SBATCH --mail-type END,FAIL
 # Stage 2 of docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md: fundamentals, Ê out of fold (3 horizons x
 # 5 folds of boosting), the yhat and theory columns and known.json, run in the image from this run's code snapshot.
-#   scripts/sherlock submit theories --panel PANEL.parquet --raw "$WORK/raw" --out "$RUN_DIR/out/panel_full.parquet"
+#   scripts/sherlock submit theories --panel /abs/path/panel.parquet --raw /abs/path/raw --out out/panel_full.parquet
+# (relative paths resolve inside the run dir: the job cd's there; $RUN_DIR/$WORK in ARGS are not expanded)
 # ARGS go to scripts/build_theories.py unchanged. The boosting uses OpenMP threads, one per core given to the job.
 set -eo pipefail
 
