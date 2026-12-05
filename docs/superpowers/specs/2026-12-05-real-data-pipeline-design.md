@@ -229,3 +229,53 @@ constants fit on folds 1–4, R² on fold 5, 95% CI from a 200-draw firm bootstr
   (stage 7), on `in_panel` rows with folds 1–5 and finite ΔF, zero-filled (`Frame(..., fill_missing=0.0)`); writes
   the figure, the best-induced-vs-sticky paired test, and each R² with its `targets.check` verdict where a target
   exists (T1, T2, K-series on fold 5).
+
+## Stage 5a: the LLM client and the proposer/binder check
+
+Spec for `src/theory_induction/llm.py` and `src/theory_induction/binding.py`. Sources: §4.5, §C.3 (proposer →
+binder; f is bindable if a returned class has the same shape and the same set of variables, constants and variable
+order free), Figs A4/A5 (prompt cores), Fig A8 Panel A (quarterly context).
+
+**Prompts** live outside the public repo: `data/prompts/{binder_core,proposer_core,context_quarterly}.txt`
+(git-ignored), extracted from the paper's text (pypdf; page markers and page numbers removed, ligatures and
+typographic quotes/dashes transliterated to ASCII, as the paper's own note says it did). System prompt = core +
+blank line + context ("Assemble as: this core + one DOMAIN CONTEXT block").
+
+**LLM** (a replication choice; the paper does not name its model): OpenRouter `anthropic/claude-sonnet-5.5`,
+temperature 0.3, up to 4,096 output tokens. The system prompt is marked for prompt caching.
+
+`llm.py`:
+- `LLMConfig(model, temperature, max_tokens, budget_usd=5.0, max_retries=5, in_price_per_m=2.0,
+  out_price_per_m=10.0)`; `LLMClient(cfg, api_key, cache_dir, transport=None, sleep=time.sleep)`;
+  `complete(system, user) -> str`. Body: `model`, `messages` (system content as one text part with
+  `cache_control: {"type": "ephemeral"}`, then the user message), `temperature`, `max_tokens`,
+  `usage: {"include": true}`; header `Authorization: Bearer <key>`. `transport(headers, body) -> response dict`;
+  the default POSTs to `https://openrouter.ai/api/v1/chat/completions` with urllib and raises `TransientHTTPError`
+  on 429/5xx or a connection error.
+- Disk cache: one JSON file per sha256 of `{model, temperature, max_tokens, system, user}` (sorted keys) in
+  `cache_dir`; a hit costs nothing and never calls the transport. Counters: `calls`, `cache_hits`, `spent_usd`.
+- Cost of a call: `usage.cost` when present, else `prompt_tokens × in_price + completion_tokens × out_price`
+  (per million). Budget: before any transport call, `spent_usd >= budget_usd` raises `BudgetExceeded`.
+- Retries: on `TransientHTTPError`, `sleep(min(60, 2 ** attempt))` (attempt 0, 1, …) and retry, at most
+  `max_retries` times, then re-raise.
+- `load_api_key(env_file=".env", var="OPEN_ROUTER_KEY")`: the environment variable if set, else that one line of
+  the file; never reads, returns or logs any other variable (the file also holds passwords).
+- `parse_json_object(text) -> dict`: the first JSON object in the text (tolerates code fences and surrounding prose);
+  `ValueError` if none.
+
+`binding.py`:
+- `Prompts(binder, proposer)` (full system prompts); `load_prompts(prompt_dir, context="quarterly")`.
+- `propose(client, prompts, expr_text, fitted_coef) -> list[Mechanism(theory_id, ladder)]`; user message =
+  `json.dumps({"expression": expr_text, "fitted_residual_coefficient": round(fitted_coef, 4)})`; malformed output → [].
+- `bind(client, prompts, description) -> str | None`; user message = `json.dumps({"description": description})`;
+  `{"expr": null}` or malformed output → None.
+- `shape_key(expr) -> str`: the tree with every column/family → `v`, every constant (numbers, wildcards, `k=`/`c=`
+  arguments) → `c`, and the two operands of each `+` and `*` in sorted order. `variables(expr)` = its columns ∪
+  families. `same_class(f, g)` = equal shape keys and equal variable sets.
+- `check_bindable(client, prompts, f, f_text, fitted_coef, vocab) -> BindResult(bindable, pairs)`: one proposer
+  call; one binder call per rung of every mechanism; each `BoundPair(theory_id, description, expr_text, expr,
+  match)` (`expr` None when the binder returned null or text that does not parse in `vocab`); bindable = any match.
+
+**Secrets**: `scripts/sherlock secrets` sends only allow-listed keys (`OPEN_ROUTER_KEY`) from `.env`, never the
+passwords the file also holds; it refuses (non-zero exit, nothing written) when no allow-listed key is present, and
+prints the key names it sent, never values.

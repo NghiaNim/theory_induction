@@ -340,6 +340,26 @@ def test_secrets_mode_600_and_never_printed(sh, fake_repo):
     assert "sk-test-secret-123" not in r.stdout + r.stderr
 
 
+def test_secrets_sends_only_allow_listed_keys(sh, fake_repo):
+    (fake_repo / ".env").write_text("STANFORD_EMAIL=someone@example.edu\nOPEN_ROUTER_KEY=sk-test-secret-123\n"
+                                    "STANFORD_PASSWORD=pw-should-never-leave\nWRDS_PASSWORD=wrds-pw-never\n")
+    r = sh.run("secrets", script=fake_repo / "scripts" / "sherlock")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sh.secrets.read_text() == "OPEN_ROUTER_KEY=sk-test-secret-123\n"
+    out = r.stdout + r.stderr
+    assert "OPEN_ROUTER_KEY" in out  # says which keys it sent
+    for value in ("sk-test-secret-123", "pw-should-never-leave", "wrds-pw-never", "someone@example.edu"):
+        assert value not in out
+
+
+def test_secrets_refuses_without_an_allow_listed_key(sh, fake_repo):
+    (fake_repo / ".env").write_text("WRDS_PASSWORD=wrds-pw-never\n")
+    r = sh.run("secrets", script=fake_repo / "scripts" / "sherlock")
+    assert r.returncode != 0
+    assert not sh.secrets.exists()
+    assert "wrds-pw-never" not in r.stdout + r.stderr
+
+
 def test_missing_ssh_master_gives_clear_error(sh):
     env = {k: v for k, v in sh.env.items() if k != "SHERLOCK_LOCAL"}
     env["SHERLOCK_HOST"] = "ti-test-no-such-host"
