@@ -40,6 +40,7 @@ def test_build_theories_completes_the_panel(tmp_path):
     missing = [c for c in quarterly_vocabulary().columns if c not in full.columns]
     assert not missing, missing[:5]
     assert any(c.startswith("fr_bm_") for c in full.columns)
+    assert {"win_epsq_trend13", "win_fr_bm_trend12", "win_fr_roa_vol2"} <= set(full.columns)  # Table A1 windows
     trained = full["fold"].between(1, 5)
     assert full.loc[trained, "yhat_q_h1_b0qtr"].notna().any()
     assert full.loc[~trained, "yhat_q_h1_b0qtr"].isna().all()  # holdout and non-panel firms: never predicted

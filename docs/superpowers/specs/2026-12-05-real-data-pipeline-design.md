@@ -390,3 +390,25 @@ theories; the last round reruns earlier rounds under new seeds).
 - `scripts/run_induction.py --panel FILE --gate gate.pkl --prompts DIR --out DIR [--rounds] [--budget USD]
   [--jobs N]`: search on folds 1–4 against `mhat`, vocabulary restricted to admitted columns (Table A4: non-missing
   on ≥ 50% of the scored rows), zero-filled; `jobs/induction.sbatch`.
+
+## Stage 2b: Table A1 lag-window features
+
+Table A1 counts, for every "rich" variable with lag depth L, its L lags plus "a trend and a volatility over every
+window k = 2…L" (its notes: "no constructed features beyond per-variable trend and volatility over the lag windows").
+The first build had neither the windows nor more than five monthly lags of fundamentals. Added, as columns of the
+completed panel (stage 2 output) that Ê and m̂ both use:
+
+- `fundamentals.FR_LAGS` = 1…12 (Table A1: fundamentals, monthly clock, 12 months).
+- `windows.window_features(M, prefix) -> dict[str, np.ndarray]`: M is (n, L), newest first; for k = 2…L,
+  `{prefix}_trend{k}` = `ops.agg_trend(M, k)` and `{prefix}_vol{k}` = `ops.agg_std(M, k)` (Table A6 semantics,
+  float32).
+- `windows.eps_windows(panel) -> DataFrame` (54 columns): `win_epsq_*` over `EPS_quarter_b0…b12qtr` (L = 13),
+  `win_epsy_*` over `EPS_quarter_b1…b8yr` (L = 8), `win_epsa_*` over `EPS_annual_b0…b8yr` (L = 9).
+- `windows.fundamental_windows(fund) -> DataFrame`: for every ratio `fr_<r>` with columns `fr_<r>_b1mo…b12mo`,
+  `win_fr_<r>_trend{k}` and `win_fr_<r>_vol{k}`, k = 2…12 (22 per ratio).
+- Ê and m̂ features include every `win_*` column (built from announced EPS and fundamentals only: forecast-blind).
+- `scripts/build_theories.py` adds both before fitting Ê; `jobs/theories.sbatch` and `jobs/mhat.sbatch` get memory
+  for ~3,500 more float32 columns (measure, then right-size).
+
+Not added (a recorded gap): Table A1's quarterly- and annual-clock fundamentals (the same ratios at the previous
+statement dates and fiscal-year report rows, ~4,500 more columns).

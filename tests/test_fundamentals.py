@@ -40,7 +40,7 @@ def test_ratios_are_read_at_monthly_lags_before_the_statement():
 def test_identifiers_and_forward_peg_are_excluded_and_columns_named_by_lag():
     rows = pd.DataFrame({"permno": [1], "stmt": pd.to_datetime(["2017-09-15"])})
     out = build_fundamentals(firm_ratio(), rows, winsor=None)
-    assert sorted(out.columns) == sorted(f"fr_{r}_b{n}mo" for r in ("bm", "roa") for n in (1, 2, 3, 6, 12))
+    assert sorted(out.columns) == sorted(f"fr_{r}_b{n}mo" for r in ("bm", "roa") for n in range(1, 13))  # Table A1: 12 months
     assert {"peg_1yrforward", "peg_ltgforward", "permno", "public_date"} <= set(FR_EXCLUDE)
     assert all(out[c].dtype == np.float32 for c in out.columns)
 

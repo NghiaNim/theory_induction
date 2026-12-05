@@ -175,11 +175,13 @@ def test_constant_gain_revision_is_winsorized_on_training_folds():
 def test_ehat_features_are_forecast_blind():
     v = quarterly_vocabulary()
     columns = list(v.columns) + ["F_t", "F_prev", "dF", "Y_next", "Y_next2", "Y_next3", "numest_t", "mcap", "fqtr",
-                                 "fold", "in_panel", "fr_bm_b1mo", "fr_roa_b12mo", "cfacshr", "permno"]
+                                 "fold", "in_panel", "fr_bm_b1mo", "fr_roa_b12mo", "cfacshr", "permno", "win_epsq_trend4",
+                                 "win_fr_bm_vol7"]
     feats = set(ehat_feature_columns(columns))
     allowed_roles = {"eps_level", "price", "return"}
     want = {c for c, col in v.columns.items() if col.role in allowed_roles} | {"mcap", "fqtr", "fr_bm_b1mo",
-                                                                            "fr_roa_b12mo"}
+                                                                            "fr_roa_b12mo", "win_epsq_trend4",
+                                                                            "win_fr_bm_vol7"}
     assert feats == want
 
 
