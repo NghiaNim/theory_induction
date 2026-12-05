@@ -1,0 +1,33 @@
+# Work log
+
+A dated, append-only record of the work on this replication: what was done, why, what came out, and where the
+evidence is. It complements `docs/replication/decisions.md` (the rulings and their costs) and the designs and plans
+under `docs/superpowers/`; the log says when and in what order things happened and how they turned out.
+
+## Convention
+
+- One file per calendar day, `YYYY-MM-DD.md`, in US Pacific time (the time zone of the commits). A day with no work
+  has no file.
+- Append new entries at the bottom of that day's file; don't rewrite earlier entries. If one turns out wrong, add
+  a later entry that corrects it and says so.
+- Each entry has a heading (with an approximate local time) and covers:
+  - **Done:** what was done and why (the request or problem behind it).
+  - **Results:** numbers with their source (R², wall times, run outcomes, test counts, row counts).
+  - **Decisions:** what was decided, with a pointer to `docs/replication/decisions.md` where it is recorded there.
+  - **Open:** what was left unresolved, if anything.
+  - **Evidence:** commit hashes, run IDs (e.g. `20261203-231208-synthetic-N1hHf8`), Sherlock job IDs, file paths.
+- Run directories under `results/` are local and git-ignored; run IDs and job IDs identify them on Sherlock
+  (`$GROUP_SCRATCH/$USER/theory_induction/runs/<run id>/`).
+- The repo is public: no secrets, passwords, API keys, IP addresses, email addresses, machine hostnames, or WRDS
+  rows (aggregate row counts only). The paper is cited by table and figure number, not quoted.
+- Anything that can't be tied to a source is left out or marked "(not verified)".
+
+## Index
+
+| Day | Summary |
+|---|---|
+| [2026-12-01](2026-12-01.md) | Read the paper and wrote the replication requirements; built workstream 1 (formula engine, fitting protocol, spine search, planted synthetic panel) test-first; an independent review found two critical bugs, both fixed. |
+| [2026-12-02](2026-12-02.md) | First push, polish pass (fast suite 51 s to 15 s, slow 40 min to 11 min) and `main` at `1c4bd14`; LLM cost breakdown and WRDS account questions; own WRDS account; the eval loop (`scripts/eval`) designed and built. |
+| [2026-12-03](2026-12-03.md) | Sherlock set up (Python in a digest-pinned Apptainer image, `scripts/sherlock`, headless jobs); first synthetic runs incl. the 200 x 1 baseline over 8 seeds; WRDS access verified (12/12 tables); search-budget experiment pre-registered and launched; WRDS raw pull built and started. |
+| [2026-12-04](2026-12-04.md) | Parallel candidate evaluation (identical results); BLAS-thread bug found and fixed; core sweep and phase breakdown (search 5.2x on 8 workers); 500 x 3 adopted as the search budget, 200 x 3 failed on fresh seeds; WRDS raw pull verified complete (460/460 chunks); automatic job sizing built and validated (203 s vs 182 s estimated). |
+| [2026-12-05](2026-12-05.md) | Goal set to the full pipeline and our own Figure 11; real-data pipeline design and panel evals started (in progress); this work log created; long-run core experiment pre-registered (not yet submitted: no Sherlock connection). |
