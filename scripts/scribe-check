@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Claude Code Stop hook: nudge the main agent to dispatch the scribe (.claude/agents/scribe.md) when commits exist
+# since the last commit that touched docs/log/. Eval: tests/test_scribe_check.py.
+#
+# Reads the hook JSON on stdin; silent if stop_hook_active is true, outside a git repo, or when nothing is unlogged.
+# Throttled: fires at most once per SCRIBE_INTERVAL seconds (default 1800; stamp in <git dir>/scribe-nudge).
+# When it fires it prints {"decision": "block", "reason": ...}. Always exits 0.
+set -uo pipefail
+
+input=$(cat 2>/dev/null || true)
+active=$(printf '%s' "$input" | python3 -c '
+import json, sys
+try:
+    print("1" if json.load(sys.stdin).get("stop_hook_active") is True else "0")
+except Exception:
+    print("0")
+' 2>/dev/null)
+[[ $active == 1 ]] && exit 0
+
+git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
+base=$(git log -1 --format=%H -- docs/log 2>/dev/null)
+[[ -n $base ]] || exit 0
+count=$(git rev-list --count "$base..HEAD" 2>/dev/null) || exit 0
+[[ $count -gt 0 ]] || exit 0
+
+stamp="$git_dir/scribe-nudge"
+now=$(date +%s)
+last=$(cat "$stamp" 2>/dev/null || echo 0)
+[[ $last =~ ^[0-9]+$ ]] || last=0
+(( now - last >= ${SCRIBE_INTERVAL:-1800} )) || exit 0
+echo "$now" > "$stamp" 2>/dev/null
+
+commits=$(git log --format='%h %s' -n 15 "$base..HEAD" 2>/dev/null)
+COUNT=$count COMMITS=$commits python3 -c '
+import json, os
+n = int(os.environ["COUNT"])
+lines = os.environ["COMMITS"].splitlines()
+more = f"\n  ... and {n - len(lines)} more" if n > len(lines) else ""
+reason = (
+    f"{n} commit(s) since the last work-log update (docs/log/) are unlogged:\n"
+    + "\n".join("  " + l for l in lines) + more
+    + "\nDispatch the scribe agent in the background now (Agent tool, subagent_type \"scribe\", "
+    "run_in_background: true) to log them, then end your turn without doing other work."
+)
+print(json.dumps({"decision": "block", "reason": reason}))
+' 2>/dev/null
+exit 0

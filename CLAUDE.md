@@ -36,6 +36,10 @@ scripts/sherlock submit figure11 --panel P --out out --theories theories.json   
 ```
 LLM prompts live in git-ignored `data/prompts/` (unreleased-paper text), copied to `$PROJECT/data/prompts` on Sherlock.
 
+`/log` dispatches the `scribe` agent (`.claude/agents/scribe.md`), which appends to `docs/log/`, commits only that, runs
+the pre-push checks and pushes the branch. A Stop hook (`scripts/scribe-check`, `.claude/settings.json`) asks for it when
+commits since the last log entry exist, at most every 30 min (`SCRIBE_INTERVAL` seconds).
+
 `/eval` wraps `scripts/eval`. Every mode keeps `-W error::RuntimeWarning`; full output lands in `results/evals/`
 and the summary names the log. Don't call `uv run pytest` directly.
 
@@ -96,5 +100,5 @@ The main agent writes evals and dispatches; subagents make them pass (full loop 
 
 **Work log (rule):** every piece of work goes into `docs/log/YYYY-MM-DD.md`, one file per day, indexed in
 `docs/log/README.md`: what was done, the numbers, decisions (pointing to `decisions.md`), and evidence (commits, run
-IDs, job IDs). Append after each batch of work (a background agent can write it), commit, and push with the rest.
+IDs, job IDs). Append after each batch of work via `/log` (the `scribe` agent writes, commits and pushes it).
 Public repo: no secrets, IP addresses, emails, or WRDS rows.
