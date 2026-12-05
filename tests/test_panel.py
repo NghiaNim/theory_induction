@@ -93,6 +93,16 @@ def test_last_rows_lack_unrealized_outcomes(panel):
 # ------------------------------------------------------------- share basis
 
 
+def test_rows_carry_their_share_factor_and_target_periods(panel):
+    """Stage 2 puts lagged values (yhat) on a row's basis with cfacshr and matches targets on target_pends{,2,3}."""
+    assert row(panel, "BBB", "2017Q1")["cfacshr"] == 2.0
+    assert row(panel, "BBB", "2017Q2")["cfacshr"] == 1.0
+    assert (panel.loc[panel["ticker"] == "AAA", "cfacshr"] == 1.0).all()
+    r = row(panel, "AAA", "2017Q2")
+    assert r["target_pends2"] == pd.Timestamp("2017-12-31")
+    assert r["target_pends3"] == pd.Timestamp("2018-03-31")
+
+
 def test_a_split_puts_every_value_on_the_rows_basis(panel):
     post = row(panel, "BBB", "2017Q2")  # statement Sep 2017 (after the split); previous one Jun 2017 (before)
     assert close(post["F_prev"], cons_q("BBB", "2017-06", "2017Q3"))

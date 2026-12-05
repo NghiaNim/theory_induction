@@ -125,8 +125,9 @@ winsorize_by(values: pd.Series, groups: pd.Series, lower: float, upper: float) -
 panel_summary(panel) -> dict[str, float]   # D1-D4 keys of evals/paper_targets.yaml, on in_panel rows
 ```
 
-Output columns: `ticker, permno, pends, anndats, stmt, target_pends, in_panel, fold, F_t, F_prev, dF, Y_next,
-Y_next2, Y_next3, numest_t, mcap`, then every non-ML vocabulary column, float32. `scripts/build_panel.py --raw DIR
+Output columns: `ticker, permno, pends, anndats, stmt, target_pends, target_pends2, target_pends3, cfacshr,
+in_panel, fold, F_t, F_prev, dF, Y_next, Y_next2, Y_next3, numest_t, mcap` (`target_pends2/3` = `fpedats` of fpi 7/8
+at S_t; `cfacshr` = the row's own factor f(S_t), 1 if missing), then every non-ML vocabulary column, float32. `scripts/build_panel.py --raw DIR
 --out FILE` writes the parquet plus `summary.json` in the same directory (`panel_summary` + row counts); `jobs/panel.sbatch` runs it on
 Sherlock from the scratch copy of the raw data.
 
