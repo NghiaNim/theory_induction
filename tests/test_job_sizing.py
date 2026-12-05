@@ -161,7 +161,8 @@ def test_no_model_for_vocab(js, F, S30):
 def test_committed_model_measured_cases(js, S30, S500):
     m = js.load_model()
     assert js.choose(m, "synthetic", S30).cpus in (2, 4)
-    assert js.choose(m, "synthetic", S500).cpus == 8
+    # 500 x 3: 12 cores since the long-run core experiment (2026-12-05: efficiency 0.72 at 12; 16 unmeasured, capped).
+    assert js.choose(m, "synthetic", S500).cpus == 12
     keys = [int(k) for k in m["jobs"]["synthetic"]["speedup"]]
     cands = sorted(c for c in (k + 1 if k >= 15 else k for k in keys) if c <= m["policy"]["max_cpus"])
     finish = {c: math.ceil(8 / min(8, 160 // c)) * js.estimate_s(m, "synthetic", S500, c) for c in cands}
