@@ -1,9 +1,10 @@
 #!/bin/bash
 #SBATCH -p tdesilva,normal
-#SBATCH -t 06:00:00
+#SBATCH -t 00:45:00
 #SBATCH -c 8
-#SBATCH --mem 64G
+#SBATCH --mem 40G
 #SBATCH --mail-type END,FAIL
+# Resources from job 54803039 (2026-12-05): 591 s, peak 26.2 GB, CPU/wall 6.2 of 8 cores (boosting threads).
 # Stage 2 of docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md: fundamentals, Ê out of fold (3 horizons x
 # 5 folds of boosting), the yhat and theory columns and known.json, run in the image from this run's code snapshot.
 #   scripts/sherlock submit theories --panel /abs/path/panel.parquet --raw /abs/path/raw --out out/panel_full.parquet

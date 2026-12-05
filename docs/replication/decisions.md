@@ -148,6 +148,21 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   before submitting (an rsync race on agent worktree files, and `scripts/sherlock` replaced while running); the
   push now ignores `.claude/worktrees/`, and stray worktree copies were removed from the project dir and the run
   snapshots (the jobs never read them).
+- **Long-run core experiment, first read (2026-12-05, 8- and 12-core arms done; 1-core arm still running).** Same work
+  in both arms (total CPU ~3:00 h per seed either way). Wall per seed: 8 cores 1,548–1,906 s (mean 1,688), 12 cores
+  1,162–1,333 s (mean 1,234); paired by seed, 12 cores are 1.33–1.43x faster (mean 1.37x) for 1.5x the cores. CPU/wall
+  6.4 of 8 (80%) and 8.9 of 12 (74%). The sizing model predicted 1,820 s and 1,644 s: right within 7% at 8 cores, 33%
+  too slow at 12 (its short-run table's s(12) = 5.85; the long runs imply ~7.9 with T(1) at the model's 9,202 s).
+  Efficiency at 12 is 0.61 with that T(1), 0.73 if T(1) equals the parallel runs' CPU time, so both arms clear the
+  0.5 floor either way: on long runs the finish-time choice (12 per task) and the efficiency floor agree. The final
+  E(c) and the refit of `jobs/sizing.json` (pre-registered rule 2: s(12) is off by > 10%) wait for the 1-core arm.
+  Memory: 4.1–4.45 GB at 8 workers and 5.6–5.9 GB at 12 (70–74% of the 6G/8G requests; the model's 1.5 + 0.35 GB per
+  worker is 3–4% under the peaks and the 1.3x factor covers it).
+- **Pipeline jobs right-sized (2026-12-05)** from their first runs (memory = 1.5x peak RSS, cores = CPU/wall rounded up,
+  at least 2 where memory > 8 GB since `normal` allows 8 GB per core): panel 70 s, 8.0 GB, 0.8 cores used of 5–9
+  allocated (64G had made Slurm allocate cores for the memory) → `-c 2 --mem 12G -t 00:20:00`; theories 591 s, 26.2 GB,
+  6.2 of 8 cores → `-c 8 --mem 40G -t 00:45:00`; figure11 55 s, 1.6 GB, 2.4 of 5 → `-c 2 --mem 4G -t 00:20:00`; setup
+  130 s, 1.2 GB, 1.2 of 4 → `-c 2 --mem 4G`. m̂, labels and induction are sized after their first runs.
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
   (full scans per date range), versus seconds for IBES; the pull is split across parallel jobs (resumable).
 

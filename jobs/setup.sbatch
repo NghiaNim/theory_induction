@@ -1,9 +1,10 @@
 #!/bin/bash
 #SBATCH -p tdesilva,normal
 #SBATCH -t 00:30:00
-#SBATCH -c 4
-#SBATCH --mem 8G
+#SBATCH -c 2
+#SBATCH --mem 4G
 #SBATCH --mail-type END,FAIL
+# Resources from job 54803032 (2026-12-05): 130 s, peak 1.2 GB, CPU/wall 1.2 (uv sync + the fast suite).
 # Build the environment on a compute node: pull the pinned image if missing, uv sync --frozen the project's .venv
 # inside it, then run the fast suite there. Sherlock's environment is accepted when it passes.
 # Submit with: scripts/sherlock setup

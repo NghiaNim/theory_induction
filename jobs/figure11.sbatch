@@ -1,9 +1,10 @@
 #!/bin/bash
 #SBATCH -p tdesilva,normal
-#SBATCH -t 02:00:00
-#SBATCH -c 4
-#SBATCH --mem 32G
+#SBATCH -t 00:20:00
+#SBATCH -c 2
+#SBATCH --mem 4G
 #SBATCH --mail-type END,FAIL
+# Resources from job 54803042 (2026-12-05): 55 s, peak 1.6 GB, CPU/wall 2.4 (16 theories, 200 bootstrap draws).
 # Stages 3 and 7 of docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md: score the known theories, their
 # combination and the published (--published) or induced (--theories FILE) theories on fold 5 and draw Figure 11,
 # run in the image from this run's code snapshot.
