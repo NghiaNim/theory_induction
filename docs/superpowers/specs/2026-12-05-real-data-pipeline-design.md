@@ -143,3 +143,65 @@ class, missing snapshots, filler firms for winsorization) whose correct panel va
 Build on ZZL's notebooks (rejected: never executed per project rules, end in 2019, drop the dispersion fields, and
 are not forecast-blind); one wide SQL build on WRDS (rejected: the raw pull is done and WRDS compute has no LLM
 access later); a pandas build over the raw parquet (chosen: testable on fixtures, runs on one Sherlock node).
+
+## Stage 2: fundamentals, Ê, and the theory columns
+
+Spec for `src/theory_induction/fundamentals.py`, `src/theory_induction/yhat.py`, `src/theory_induction/known.py`
+and `scripts/build_theories.py`. Sources: Table A1 (fundamentals rows), Table A3 and §A.5 (theories, fn 40: Ê out of
+fold), §2.2 (Fig 1 protocol).
+
+### Fundamentals (`fundamentals.py`)
+
+`wrdsapps_finratio.firm_ratio` (monthly by PERMNO, `public_date` = month end): every numeric column except the
+identifiers (`gvkey, permno, adate, qdate, public_date, ticker, cusip`) and the two forward PEG ratios
+(`peg_1yrforward, peg_ltgforward`), which embed analyst forecasts and would leak the revision window. Each ratio is
+winsorized 1/99 within `public_date` month, then read at lags N ∈ {1, 2, 3, 6, 12} months before S_t's month
+(fundamentals run up to the month before F_t): columns `fr_<name>_b<N>mo`, float32. Ratios carry no share basis.
+This is our stand-in for Table A1's 99 fundamentals × 3 clocks (a replication choice: the firm-ratio suite at five
+monthly lags; no per-share reconstructions, no quarterly/annual clocks).
+
+### Ê (`yhat.py`)
+
+- Features (forecast-blind; Fig A8 "machine (forecast-blind) expectation"): announced EPS (`EPS_quarter_*`,
+  `EPS_annual_*`), market (`ret_t_*`, `prc_t_*`, `mcap`), fundamentals (`fr_*`), and the fiscal quarter of `pends`
+  (`fqtr`, 1–4). Nothing that contains a consensus, a forecast error, a revision, a disagreement statistic or a
+  count of analysts, and no target.
+- Targets: `Y_next`, `Y_next2`, `Y_next3` (h1, h2, h3), on each row's basis.
+- Out of fold (fn 40): for i in 1..5, a model trained on all rows of firms in folds {1..5} \ {i} with a finite
+  target predicts every row of fold-i firms. Rows of fold 0 (holdout) and −1 are never used and get NaN.
+- Model (a replication choice; the paper does not say): scikit-learn `HistGradientBoostingRegressor`
+  (squared error, learning rate 0.05, up to 1,000 iterations with early stopping on a 10% validation split, 30
+  rounds patience, 63 leaves, min 100 rows per leaf, L2 1.0, `random_state=seed`). One model per horizon and fold.
+  `fit_oof(X, y, folds, make_model)` calls `make_model()` once per fold and passes it DataFrame slices of X; a fold
+  with no rows to predict or nothing to train on is skipped (its rows stay NaN).
+- Lag columns: `yhat_q_h<j>_b<N>qtr` at row t = Ê_hj of row t−N (row walk) × cfacshr(t)/cfacshr(t−N).
+
+### Theory columns (`yhat.py`; Table A3 "Estimated")
+
+Write Ê_r[T] for row r's Ê of target period T: Ê_hj(r) where `target_pends{,2,3}`(r) == T, else missing, on row r's
+basis. Quantities at row r, converted to row t's basis (× cfacshr(t)/cfacshr(r)) for `b<N>qtr`, r = t−N:
+- FIRE(r) = Ê_r[T1(r)] − Ê_{r−1}[T1(r)], with T1(r) = `target_pends`(r).
+- sticky(r) = Ê_r[T1(r)] − `F_prev`(r).
+- adaptive(r) = `fe_q_b1qtr`(r) (Y_r − F_{r−1}[Y_r]).
+- diagnostic(r) = FIRE(r) − (Ê_{r−1}[T1(r)] − Ê_{r−2}[T1(r)]) (the diagnostic-only part, β4 of §A.5).
+- constant_gain(r): γ = 1 (the paper's fitted gain). Adjusted EPS Ya(r) = `EPS_quarter_b0qtr`(r)/cfacshr(r); pairs
+  (Ya(s−1), Ya(s)) of consecutive rows whose quarters are consecutive fiscal quarters; (a_r, b_r) = OLS of the
+  second on the first over the pairs with s ≤ r (at least 2 pairs and non-zero variance, else missing);
+  F^CG(r) = a_r + b_r Ya(r), F^CG_prev(r) = a_{r−1}(1 + b_{r−1}) + b_{r−1}² Ya(r−1); revision = (F^CG(r) −
+  F^CG_prev(r)) × cfacshr(r), winsorized at the 1st/99th percentiles of its fold 1–5 values (Table A3 note).
+Functions take rows in any order (grouped by ticker, ordered by `stmt`) and return frames aligned to the input index.
+
+### Known theories (`known.py`; Fig 1 protocol)
+
+Each known theory (`paper_theories.KNOWN`) and all five together (`ALL_FIVE`) as a linear regression of ΔF with an
+intercept on its terms (missing terms zero-filled, Table A4). `pooled_cv_r2`: rotating 5-fold over folds 1–5 (fit
+on four folds, predict the fifth), R² of the pooled out-of-fold predictions over all fold 1–5 rows with a finite
+target (Fig 1, K1/K2). `fold5_r2`: fit on folds 1–4, R² on fold 5 (Fig 11's protocol).
+
+### Script and job
+
+`scripts/build_theories.py --panel P --raw DIR --out FILE`: fundamentals, Ê (3 horizons × 5 folds), yhat and theory
+columns, writes the completed panel (all 765 vocabulary columns plus the `fr_*` features) and `known.json` (each known
+theory and all five: pooled CV and fold-5 R², with `targets.check` verdicts for K1/K2). Empty folds are skipped and an R² that can't be computed is written as null, so small
+inputs (the test fixture) still run end to end. `jobs/theories.sbatch` runs it
+on one node with OpenMP threads for the boosting.
