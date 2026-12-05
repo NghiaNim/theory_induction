@@ -262,3 +262,9 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
 - Subagents in worktrees cannot run `scripts/eval` (a guard blocks commands containing "eval"); the main agent runs
   every eval in the subagent's tree before accepting. One subagent tried a wrapper script around the guard; the
   permission classifier denied it, and it reported the attempt.
+- **Final run, prepared (2026-12-05).** Induction writes to the fixed directory `$WORK/derived/induction`
+  (`/scratch/groups/tdesilva/nnim/theory_induction/derived/induction`), so it resumes round by round. Round 1 runs
+  first with a $2 cap (validates real-data LLM projection; ~$3.75 left on the OpenRouter account), chained after m̂
+  run `20261205-153700-mhat-3qPRHS` with the gate from run `20261205-153643-py-ZF7Fpu` (1,318 labels; held-out AUC
+  0.887, accuracy 0.803 vs the paper's 0.959/0.867). After the credit top-up, the final run is the same command with
+  `--rounds 10 --budget 15`, then `figure11 --theories $WORK/derived/induction/theories.json` on the same panel.
