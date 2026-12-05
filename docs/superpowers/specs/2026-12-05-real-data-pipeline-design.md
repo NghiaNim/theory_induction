@@ -205,3 +205,27 @@ columns, writes the completed panel (all 765 vocabulary columns plus the `fr_*` 
 theory and all five: pooled CV and fold-5 R², with `targets.check` verdicts for K1/K2). Empty folds are skipped and an R² that can't be computed is written as null, so small
 inputs (the test fixture) still run end to end. `jobs/theories.sbatch` runs it
 on one node with OpenMP threads for the boosting.
+
+## Stages 3 and 7: scoring theories and drawing Figure 11
+
+Spec for `src/theory_induction/figure.py` and `scripts/figure11.py`. Source: Fig 11 notes (coefficients and inner
+constants fit on folds 1–4, R² on fold 5, 95% CI from a 200-draw firm bootstrap of fold 5), Fig 1 (the dashed
+"five known theories" line), §5.1 (best induced vs sticky: difference, 95% CI, p).
+
+- `score_theories(theories, frame, y, folds, firms, vocab, n_draws=200, seed=0) -> list[TheoryScore]`.
+  `theories` maps a display name to `{"group": "known" | "induced" | "combined", "exprs": [str, ...],
+  "init": {...} (optional), "params": {...} (optional, fixed inner constants)}`. Each is `fit.eval_r2` (folds 1–4 →
+  fold 5); `TheoryScore(name, group, r2, ci, params, test_rows, pred)`, CI = `fit.firm_bootstrap` over the fold-5
+  test rows of R²(y, pred) with the predictions fixed.
+- `paired_bootstrap(a, b, y, firms, n_draws=200, seed=0) -> PairedResult(diff, ci, p, draws)`: the same firm
+  resample applied to both theories' fold-5 predictions (they must share `test_rows`); `diff = a.r2 − b.r2`;
+  CI = 2.5/97.5 percentiles of the draws; p = 2(1 − Φ(|diff| / sd(draws))) (normal approximation; 1.0 if sd = 0).
+- `write_figure11(scores, path)`: `path.png` (bars sorted by R², black = known, orange = induced, CI whiskers, the
+  "combined" score as a dashed horizontal line, axis "R² for forecast revision") and `path.json`
+  (`{"bars": [{"name", "group", "r2", "ci", "params"}...] ascending, "five_known_combined": r2}`). matplotlib, Agg.
+- `scripts/figure11.py --panel FILE --out DIR [--theories FILE] [--published]`: loads the completed panel, scores the
+  five known theories, their combination, and either the paper's ten published theories (`--published`: stage 3,
+  inner constants refit on folds 1–4 from Table A16 starting values) or the induced theories in a JSON file
+  (stage 7), on `in_panel` rows with folds 1–5 and finite ΔF, zero-filled (`Frame(..., fill_missing=0.0)`); writes
+  the figure, the best-induced-vs-sticky paired test, and each R² with its `targets.check` verdict where a target
+  exists (T1, T2, K-series on fold 5).
