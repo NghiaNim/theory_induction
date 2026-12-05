@@ -141,6 +141,13 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   differ from `jobs/sizing.json` by more than 10%, the table is refit from these runs. (3) The 1-core arm is also
   the fresh-seed check of 500 x 3, scored under rule v2 (adopted budget stays if it passes; if not, recorded
   as a second read with its misses).
+  Submitted 2026-12-05 with `--auto -C CPU_GEN:SIE` (the explicit `-c` wins; time limits raised to 2 h for the 8-
+  and 12-core arms and 4.5 h for 1 core so a slower long-run curve cannot time out): `-c 8` run
+  `20261205-013545-synthetic-Y92w7B` (job 54799914), `-c 12` run `20261205-014456-synthetic-lLnJRs` (job 54800389),
+  `-c 1` run `20261205-014552-synthetic-1hD2uj` (job 54800444). The first attempt at the 1- and 12-core arms failed
+  before submitting (an rsync race on agent worktree files, and `scripts/sherlock` replaced while running); the
+  push now ignores `.claude/worktrees/`, and stray worktree copies were removed from the project dir and the run
+  snapshots (the jobs never read them).
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
   (full scans per date range), versus seconds for IBES; the pull is split across parallel jobs (resumable).
 
@@ -171,3 +178,32 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
 - **`rng.choice` on Python lists** (≈45 µs per call): under 1% of per-candidate time today.
 - **`Candidate.nodes`, `FitResult.extras`, `eval_r2(params=…)`** are kept although little uses them yet: node counts
   set the Fig 20 size cap, fold-5 predictions feed bootstrap CIs, and fixed params score the published theories.
+
+## Real-data pipeline rulings (2026-12-05; design in `docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md`)
+
+| Area | Decision | Why | Cost if wrong |
+|---|---|---|---|
+| Panel: firm and sample | IBES ticker is the firm; panel rows need an `ibcrsphist` link at S_t, `shrcd` 10/11, `exchcd` 1–3, F_t[Y_{t+1}] and Y_{t+1} | ZZL's CRSP filters; Table A2 says Y and F cover every panel row | firm and row counts off D1 by the share of IBES firms ZZL-style filters drop |
+| Panel: statement date | second snapshot strictly inside (A_t, A_{t+1}), first if only one, none → no row; A_t + 92 days when no later announcement | §2.1 fn 3 | rows near missing snapshots |
+| Panel: one snapshot per month | the latest `statpers` in a (ticker, month) | IBES has one statement date per month; duplicates are corrections | none expected |
+| Panel: fiscal periods | `pends`/`fpedats` matched by calendar month everywhere | IBES dates fiscal ends inconsistently by a few days | none expected |
+| Panel: share basis | every per-share value on S_t's basis via CRSP monthly `cfacshr` (`cfacpr` for prices); missing or non-positive factor = 1 | ZZL's split adjustment applied to every column; daily factors were not pulled | a split inside the statement month mis-scales that row's older values |
+| Panel: winsorization | 1/99 within calendar month before lags: consensus per (month, fpi), actuals per announcement month, CRSP over all `msf` rows; counts not winsorized; price 0 = missing | Table A2 notes ("winsorized within month; ΔF not again") | small differences in tails vs the authors' order of operations |
+| Panel: currency | USD or currency not recorded | IBES leaves `curcode` blank on many old US rows | a few non-USD rows if any are unlabeled |
+| Panel: links and names | lowest `score`, ties to the lower PERMNO; open-ended missing end dates; latest `namedt` when several `msenames` cover S_t | deterministic choices | rare mislinks |
+| Panel: annual clock | year slots = rows whose quarter ends a fiscal year the ticker reports annually; `EPS_annual_b0yr` = latest annual actual announced strictly before S_t; `fe_y` uses FY1 at the previous fiscal year's report row | Table A1 notes | annual columns on firms with irregular annual reports |
+| Panel: first rows | a ticker's first row has no anchor: `F_prev`, ΔF and all `_aq_` columns missing | no previous statement date | none |
+| Panel: folds | 30% holdout at random (`round(0.3 n)`), the rest dealt across 25 coverage × size quintile cells; size = median raw \|prc\|×shrout before S_t over panel rows (no size ranks smallest) | §A.2 / Fig A1 | fold composition differs from the authors' (expected) |
+| Fundamentals | the WRDS firm-ratio suite at monthly lags 1, 2, 3, 6, 12, minus identifiers and the two forward-PEG ratios (they embed analyst forecasts) | stand-in for Table A1's 99 fundamentals × 3 clocks | weaker Ê and m̂ than the paper's; K3 may fall short |
+| LLM | OpenRouter `anthropic/claude-sonnet-5.5`, temperature 0.3, prompt caching; prompts extracted from the paper's text into git-ignored `data/prompts/` | the paper names no model; Sonnet 5.5 is the cost/quality middle ($2/$10 per MTok) | theories differ by LLM (expected, a documented replication choice) |
+| Prompts | kept out of the public repo | unreleased-paper text | none |
+| Figure 11 | CI whiskers from the bootstrap low to high (not ± around the point); the paired test reuses `firm_bootstrap` resamples; display names = dict keys with spaces; published theories in the "induced" group; no admitted-column screen when scoring fixed forms (missing inputs zero-filled) | exact percentile CIs; one resampling code path; the screen could drop family members a fixed form uses | none expected |
+| LLM client | `calls` counts paid responses (not retries); the budget is per client instance; cache files store the system prompt's sha256, the user message, reply, usage and cost (atomic writes); a missing `content` caches as "" and counts as malformed | auditability; no duplicate spend on reruns | a budget split across processes needs one client per process with its own cap |
+| `.env` reading | only `OPEN_ROUTER_KEY` is read (last non-empty line wins, as a shell reads it); `scripts/sherlock secrets` sends only that line | `.env` also holds the user's Stanford and WRDS passwords; they never leave the laptop | none |
+| Shape match | any constant subtree (incl. a negated number) maps to `c`; `+`/`*` operands sorted | "constants free, variable order free" (§C.3) | slightly more generous than a literal reading |
+| firm_ratio columns | our pull has 98 columns: 81 numeric ratios (incl. industry codes, `mktcap`, `price`, `ret_crsp`) and no forward-PEG columns, so the PEG exclusion is a no-op | checked from the parquet schemas on Sherlock | none |
+| T3 constants | not checked against our fits on folds 1–4: Table A16 constants are fold-5 refits | different estimation samples | — (a fold-5 refit check can be added) |
+
+- Subagents in worktrees cannot run `scripts/eval` (a guard blocks commands containing "eval"); the main agent runs
+  every eval in the subagent's tree before accepting. One subagent tried a wrapper script around the guard; the
+  permission classifier denied it, and it reported the attempt.

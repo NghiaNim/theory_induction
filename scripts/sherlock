@@ -13,7 +13,8 @@
 #   scripts/sherlock status                       one squeue --me and one sacct of recent jobs
 #   scripts/sherlock log [RUN]                    last 20 lines of each *.out in a run dir (default: newest run)
 #   scripts/sherlock fetch [RUN]                  a run dir minus code/ and files > 100 MB -> results/sherlock/RUN/
-#   scripts/sherlock secrets                      .env -> the secrets file on Sherlock (mode 600), over stdin
+#   scripts/sherlock secrets                      the allow-listed keys of .env (OPEN_ROUTER_KEY; never its passwords)
+#                                                 -> the secrets file on Sherlock (mode 600), over stdin
 #   Sizing model: jobs/sizing.json, or the file in $SHERLOCK_SIZING. Options you give (-c, -t, --mem, --mem-per-cpu)
 #   win over computed ones. --free N (plan, or with --auto): the free cores an --array shares (default: the model's
 #   free_cpus, 160 = all of tdesilva).
@@ -371,14 +372,23 @@ cd "$run" && find . -path ./code -prune -o -type f -size +"$max"c -exec sh -c '\
 }
 
 cmd_secrets() {
+  # The only .env keys that may leave this machine; the passwords the file also holds never do.
+  local keys=(OPEN_ROUTER_KEY) k line lines="" sent=""
   [ -f "$root/.env" ] || die "no .env in $root"
+  # Filtered here, so the remote side receives only these lines (the last non-empty one per key) on stdin.
+  for k in "${keys[@]}"; do
+    line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$k[[:space:]]*=[[:space:]]*[^[:space:]]" "$root/.env" | tail -n 1)"
+    [ -n "$line" ] || continue
+    lines="$lines$line"$'\n' sent="$sent${sent:+ }$k"
+  done
+  [ -n "$sent" ] || die "no allow-listed key (${keys[*]}) in $root/.env; nothing sent"
   # shellcheck disable=SC2016
-  remote_stdin "f=$(q "$secrets")"'
+  printf '%s' "$lines" | remote_stdin "f=$(q "$secrets")"'
 umask 077
 mkdir -p "$(dirname "$f")" && t=$(mktemp "$f.XXXXXX") || exit 1
 if cat >"$t" && chmod 600 "$t" && mv -f "$t" "$f"; then exit 0; fi
-rm -f "$t"; exit 1' <"$root/.env" || die "copying .env to $(target "$secrets") failed"
-  echo "copied .env -> $(target "$secrets") (mode 600; contents not shown)"
+rm -f "$t"; exit 1' || die "sending $sent to $(target "$secrets") failed"
+  echo "sent $sent from .env -> $(target "$secrets") (mode 600; values not shown, nothing else sent)"
 }
 
 # One remote call reads every run's meta.json and asks sacct once about their job ids; the fit runs here

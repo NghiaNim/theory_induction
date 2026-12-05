@@ -14,3 +14,6 @@ f251988.pdf
 
 # Secrets (OpenRouter key etc.)
 .env
+
+# Agent worktrees (local scratch copies of the repo)
+.claude/worktrees/

@@ -12,6 +12,7 @@ dependencies = [
     "pyarrow>=16",
     "pyyaml>=6",
     "threadpoolctl>=3.5",
+    "matplotlib>=3.11.2",
 ]
 
 [dependency-groups]
