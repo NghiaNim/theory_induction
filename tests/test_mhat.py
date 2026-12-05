@@ -12,11 +12,11 @@ def test_mhat_features_exclude_targets_time_t_and_machine_columns():
     v = quarterly_vocabulary()
     extra = ["F_t", "F_prev", "dF", "Y_next", "Y_next2", "Y_next3", "numest_t", "mcap", "fqtr", "fold", "in_panel",
              "cfacshr", "permno", "ticker", "stmt", "pends", "target_pends", "fr_bm_b1mo", "fr_roa_b12mo", "mhat",
-             "win_epsq_vol3", "win_fr_roa_trend12"]
+             "win_epsq_vol3", "win_fr_roa_trend12", "cov_run_length", "cov_breaks_past_year"]
     feats = set(mhat_feature_columns(list(v.columns) + extra))
     machine = {c for c in v.columns if c.startswith(("yhat_", "theory_"))}
     assert feats == (set(v.columns) - machine) | {"mcap", "fqtr", "fr_bm_b1mo", "fr_roa_b12mo", "win_epsq_vol3",
-                                                  "win_fr_roa_trend12"}
+                                                  "win_fr_roa_trend12", "cov_run_length", "cov_breaks_past_year"}
 
 
 class ConstModel:

@@ -176,7 +176,7 @@ def test_ehat_features_are_forecast_blind():
     v = quarterly_vocabulary()
     columns = list(v.columns) + ["F_t", "F_prev", "dF", "Y_next", "Y_next2", "Y_next3", "numest_t", "mcap", "fqtr",
                                  "fold", "in_panel", "fr_bm_b1mo", "fr_roa_b12mo", "cfacshr", "permno", "win_epsq_trend4",
-                                 "win_fr_bm_vol7"]
+                                 "win_fr_bm_vol7", "cov_run_length"]  # coverage is analyst info: not in Ê
     feats = set(ehat_feature_columns(columns))
     allowed_roles = {"eps_level", "price", "return"}
     want = {c for c, col in v.columns.items() if col.role in allowed_roles} | {"mcap", "fqtr", "fr_bm_b1mo",

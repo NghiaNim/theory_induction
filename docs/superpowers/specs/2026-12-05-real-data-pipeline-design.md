@@ -412,3 +412,18 @@ completed panel (stage 2 output) that Ê and m̂ both use:
 
 Not added (a recorded gap): Table A1's quarterly- and annual-clock fundamentals (the same ratios at the previous
 statement dates and fiscal-year report rows, ~4,500 more columns).
+
+## Stage 1b: coverage variables (Table A1, "Coverage", 5 lagless columns)
+
+Table A1 lists "history length of the current coverage run, the gap in coverage before it, number of earlier coverage
+runs, coverage breaks in the past year" as 5 columns. A coverage run is a maximal sequence of a ticker's base rows
+whose fiscal quarters are consecutive (each `pends` one quarter after the previous row's). Columns, built in
+`panel.build_panel` (counts: not winsorized; float32), for row t:
+- `cov_run_length`: rows in the current run up to and including t.
+- `cov_gap_before`: quarters missing between the current run and the previous one (0 for a ticker's first run).
+- `cov_prior_runs`: number of earlier runs of the ticker.
+- `cov_breaks_past_year`: run starts (breaks) among the ticker's rows whose `pends` fall in the four fiscal quarters
+  ending at t's, not counting the ticker's first row.
+- `cov_history_length`: the ticker's rows up to and including t (our reading of the fifth column: the paper names
+  four phrases for five columns).
+m̂ uses them (`mhat_feature_columns`); Ê does not (they describe analyst coverage, not fundamentals).

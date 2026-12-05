@@ -202,6 +202,28 @@ def test_market_columns_stop_the_month_before_the_statement(panel):
     assert close(r["prc_t_b2mo"], price("AAA", "2017-07"))
 
 
+# ------------------------------------------------------------- coverage (Table A1, 5 lagless columns)
+
+
+def test_coverage_runs_gaps_and_breaks(panel):
+    # DDD has no 2016Q2 row (no snapshot in its window): rows 2014Q3..2016Q1 form run 1, 2016Q3..2018Q3 run 2.
+    r = row(panel, "DDD", "2016Q1")
+    assert (r["cov_run_length"], r["cov_gap_before"], r["cov_prior_runs"]) == (7, 0, 0)
+    assert r["cov_history_length"] == 7
+    r = row(panel, "DDD", "2016Q3")
+    assert (r["cov_run_length"], r["cov_gap_before"], r["cov_prior_runs"]) == (1, 1, 1)
+    assert r["cov_breaks_past_year"] == 1 and r["cov_history_length"] == 8
+    r = row(panel, "DDD", "2017Q2")  # pends 2017Q2: past four quarters 2016Q3..2017Q2 hold the 2016Q3 break
+    assert (r["cov_run_length"], r["cov_breaks_past_year"]) == (4, 1)
+    r = row(panel, "DDD", "2017Q3")
+    assert r["cov_breaks_past_year"] == 0
+    a = row(panel, "AAA", "2017Q2")
+    assert (a["cov_run_length"], a["cov_gap_before"], a["cov_prior_runs"], a["cov_breaks_past_year"]) == (12, 0, 0, 0)
+    assert a["cov_history_length"] == 12
+    for c in ("cov_run_length", "cov_gap_before", "cov_prior_runs", "cov_breaks_past_year", "cov_history_length"):
+        assert panel[c].dtype == np.float32
+
+
 # ------------------------------------------------------------- sample, link, columns
 
 
