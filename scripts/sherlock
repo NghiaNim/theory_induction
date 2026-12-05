@@ -119,12 +119,13 @@ resolve_paths() {
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/sherlock.XXXXXX")" || die "mktemp failed"
 trap 'rm -rf "$tmp"' EXIT
 
-# Writes $tmp/rules (rsync excludes: never_any everywhere, plus what git ignores below the top level) and sets
+# Writes $tmp/rules (rsync excludes: never_any everywhere, .git/worktrees, what git ignores below the top level) and sets
 # sources (top-level entries to send). $1 = no-git: leave out .git (run snapshots).
 collect_sources() {
   local p name pat skip ignored_top=()
   : >"$tmp/rules"
   for pat in "${never_any[@]}"; do printf -- '- %s\n' "$pat" >>"$tmp/rules"; done
+  printf -- '- /.git/worktrees/\n' >>"$tmp/rules"  # local worktree bookkeeping; changes while agents work
   while IFS= read -r -d '' p; do
     p="${p%/}"
     case "$p" in
