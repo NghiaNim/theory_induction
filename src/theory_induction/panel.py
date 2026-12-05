@@ -1,7 +1,9 @@
-"""Panel build: raw WRDS parquet -> firm-quarter rows with keys, target, folds and the 661 non-ML vocabulary columns.
+"""Panel build: raw WRDS parquet -> firm-quarter rows with keys, target, folds, the 661 non-ML vocabulary columns and
+the 5 Table A1 coverage columns.
 
-Spec: docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md, "Stage 1: the panel build" (Tables A1-A2,
-section 2.1 fn 3, Fig A8, section A.2; ZZL conventions where the paper is silent). Evals: tests/test_panel.py.
+Spec: docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md, "Stage 1: the panel build" and "Stage 1b:
+coverage variables" (Tables A1-A2, section 2.1 fn 3, Fig A8, section A.2; ZZL conventions where the paper is silent).
+Evals: tests/test_panel.py.
 
 One base row per (IBES ticker, announced quarter with a statement date S_t), ordered by S_t. Quarter lags walk these
 rows, year lags walk the fiscal-year report rows, the fixed-target monthly columns count calendar months back from the
@@ -9,12 +11,17 @@ previous row's statement date, and the market columns from S_t's month. Every pe
 of S_t's month: a value observed in month d is multiplied by f(S_t)/f(d), f = CRSP cfacshr (cfacpr for prices) of
 the row's PERMNO, a missing factor counting as 1.
 
+Coverage (`cov_*`, Table A1): a coverage run is a maximal sequence of a ticker's base rows whose `pends` are one
+quarter (3 calendar months) apart; per row, the length of its run so far, the quarters missing before the run, the
+ticker's earlier runs, its run starts (not the first row) in the four fiscal quarters ending at the row's, and its
+rows so far. Grouped cumulative sums over the sorted base rows.
+
 Winsorization (Table A2 notes) comes last, once: raw series are not winsorized. After every value is on the row's
 basis, each value column (F_t, F_prev, Y_next*, every non-count vocabulary column: levels, disagreement statistics,
 revisions, errors, prices, returns) is clipped to its 1%/99% quantiles within the row's statement month, the bounds
 being pandas' default (linear) quantiles over the in-panel rows of that month, applied to every base row of that month.
-dF is winsorized F_t minus winsorized F_prev, not winsorized again; the counts (numest, numup, numdown, numest_t),
-keys, cfacshr and mcap are not winsorized.
+dF is winsorized F_t minus winsorized F_prev, not winsorized again; the counts (numest, numup, numdown, numest_t,
+cov_*), keys, cfacshr and mcap are not winsorized.
 
 Vectorized throughout: tables join through integer keys (ticker code, month, fiscal-period month), lags are index
 arithmetic on the sorted base rows, CRSP values are dense (PERMNO, month) arrays. Fiscal periods (`pends`,
@@ -49,6 +56,9 @@ RAW_COLUMNS: dict[str, tuple[str, ...]] = {
 KEY_COLUMNS = ("ticker", "permno", "pends", "anndats", "stmt", "target_pends", "target_pends2", "target_pends3",
                "in_panel", "fold", "F_t", "F_prev", "dF", "Y_next", "Y_next2", "Y_next3", "numest_t", "mcap",
                "cfacshr")
+# Table A1 "Coverage" (stage 1b): counts over the ticker's base rows, built by _coverage.
+COVERAGE_COLUMNS = ("cov_run_length", "cov_gap_before", "cov_prior_runs", "cov_breaks_past_year",
+                    "cov_history_length")
 QUARTER_FPI, ANNUAL_FPI = (6, 7, 8, 9), (1, 2)
 NEXT_ANN_DAYS = 92  # statement window when the ticker announces no later quarter
 COMMON_SHRCD, MAJOR_EXCHCD = (10, 11), (1, 2, 3)
@@ -312,7 +322,8 @@ def build_panel(raw: dict[str, pd.DataFrame], cfg: PanelConfig = PanelConfig()) 
         "mcap": mcap,
         "cfacshr": fs,
     })
-    return pd.concat([keys_df[list(KEY_COLUMNS)], pd.DataFrame(out, columns=cols, copy=False)], axis=1)
+    cov = pd.DataFrame(_coverage(tc, pm, pos), columns=list(COVERAGE_COLUMNS))
+    return pd.concat([keys_df[list(KEY_COLUMNS)], pd.DataFrame(out, columns=cols, copy=False), cov], axis=1)
 
 
 # ------------------------------------------------------------------------------------------------ raw tables
@@ -483,6 +494,37 @@ class _Crsp:
     def cell(self, a: np.ndarray, pidx: np.ndarray, m: np.ndarray) -> np.ndarray:
         mi = m - self.m0
         return a[pidx, np.where((m >= 0) & (mi >= 0) & (mi < self.n_months), mi, -1)]
+
+
+def _coverage(tc: np.ndarray, pm: np.ndarray, pos: np.ndarray) -> dict[str, np.ndarray]:
+    """Table A1's coverage columns (float32 counts) of the base rows sorted by (ticker, statement date); `pm` is the
+    row's fiscal-period month, `pos` its position within the ticker. A coverage run starts at the ticker's first row
+    and at every row whose `pends` is not exactly 3 months after the previous row's. The gap before a run is the
+    number of quarters missing between the previous row's `pends` and the run's first (the month difference in
+    quarters, rounded to the nearest whole quarter, minus 1, at least 0); 0 for the ticker's first run. Breaks in
+    the past year count the run starts other than the ticker's first row among its rows whose `pends` month lies in
+    (t's - 12, t's], the four fiscal quarters ending at t's."""
+    n = len(tc)
+    idx = np.arange(n)
+    first = pos == 0
+    step = np.where(first, 0, pm - _take(pm, idx - 1, 0))
+    start = first | (step != 3)
+    gap = np.where(first, 0, np.maximum(np.rint(step / 3) - 1, 0))
+    run0 = np.maximum.accumulate(np.where(start, idx, 0))  # the current run's first row
+    runs = np.cumsum(start)
+    breaks = (start & ~first).astype(np.int64)
+    key = tc * _M + pm  # unique per base row: one actual per (ticker, fiscal period)
+    order = np.argsort(key, kind="stable")
+    sk, cb = key[order], np.r_[0, np.cumsum(breaks[order])]
+    past_year = cb[np.searchsorted(sk, key, side="right")] - cb[np.searchsorted(sk, key - 12, side="right")]
+    f32 = np.float32
+    return {
+        "cov_run_length": (idx - run0 + 1).astype(f32),
+        "cov_gap_before": _take(gap, run0, 0).astype(f32),
+        "cov_prior_runs": (runs - _take(runs, idx - pos, 0)).astype(f32),
+        "cov_breaks_past_year": past_year.astype(f32),
+        "cov_history_length": (pos + 1).astype(f32),
+    }
 
 
 def _folds(tc, in_panel, mcap, cfg: PanelConfig) -> np.ndarray:
