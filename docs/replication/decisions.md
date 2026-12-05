@@ -158,6 +158,17 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   E(c) and the refit of `jobs/sizing.json` (pre-registered rule 2: s(12) is off by > 10%) wait for the 1-core arm.
   Memory: 4.1–4.45 GB at 8 workers and 5.6–5.9 GB at 12 (70–74% of the 6G/8G requests; the model's 1.5 + 0.35 GB per
   worker is 3–4% under the peaks and the 1.3x factor covers it).
+- **Long-run core experiment, final (2026-12-05; all 24 tasks done).** Reports identical across 1, 8 and 12 cores
+  (16 seed-arm pairs: same expressions, same round R², fold-5 scores equal to 1e-6), so the timing comparison holds.
+  One core: 9,772–11,622 s (mean 10,641). Speedup 6.31x at 8 cores (efficiency 0.79, min 0.76) and 8.62x at 12 (0.72,
+  min 0.70); search-part speedups (fixed part removed) 6.59 and 9.18. Rules as set before the runs: (1) arrays of long
+  runs get 12 cores per task (the largest measured c with E >= 0.5), and on long runs that is also what the finish-time
+  rule picks, so the array-policy question is settled for them; (2) the table's s(8) and s(12) were off by 20% and 47%,
+  so `jobs/sizing.json` now holds 6.587 and 9.18 (the short-run 1/2/4 values stay; short runs are minutes and the
+  1.5x + 10 min limit covers them), and `calibrate` over 82 completed tasks refit fixed_s 89.6, seconds per generation
+  3.1606 (long-run estimates now ~10% under, inside the limit); 16 cores are unmeasured, so `max_cpus` is 12 (a flat
+  s(15) = s(12) had made single runs take 16 cores at no gain); (3) fresh-seed check of 500 x 3 under rule v2: adopt
+  (gap >= 0.95 8/8, return term 8/8, sticky with a bad-news switch 8/8): the adopted budget passes on both 8-seed reads.
 - **Pipeline jobs right-sized (2026-12-05)** from their first runs (memory = 1.5x peak RSS, cores = CPU/wall rounded up,
   at least 2 where memory > 8 GB since `normal` allows 8 GB per core): panel 70 s, 8.0 GB, 0.8 cores used of 5–9
   allocated (64G had made Slurm allocate cores for the memory) → `-c 2 --mem 12G -t 00:20:00`; theories 591 s, 26.2 GB,
