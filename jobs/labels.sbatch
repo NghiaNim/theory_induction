@@ -1,9 +1,10 @@
 #!/bin/bash
 #SBATCH -p tdesilva,normal
 #SBATCH -t 12:00:00
-#SBATCH -c 4
-#SBATCH --mem 32G
+#SBATCH -c 2
+#SBATCH --mem 12G
 #SBATCH --mail-type END,FAIL
+# Resources from job 54803080 (2026-12-05 pilot, 80 fills, 4 threads): 470 s, peak 6.7 GB, CPU 16 s (LLM-bound).
 # Bindability labels, stage 5b of docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md: scripts/label_fills.py
 # in the image, from this run's code snapshot (never $PROJECT/src). Paid LLM calls: send the key first with
 # `scripts/sherlock secrets`; it is exported from the secrets file without being echoed.

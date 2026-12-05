@@ -1,9 +1,10 @@
 #!/bin/bash
 #SBATCH -p tdesilva,normal
-#SBATCH -t 12:00:00
+#SBATCH -t 01:00:00
 #SBATCH -c 16
-#SBATCH --mem 96G
+#SBATCH --mem 24G
 #SBATCH --mail-type END,FAIL
+# Resources from job 54803041 (2026-12-05): 1,338 s, peak 15.4 GB, CPU/wall 13.3 of 16 cores.
 # Stage 4 of docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md: the black box m-hat (3 boosting models x 5
 # folds out of fold on ΔF, NNLS stack), the panel with an `mhat` column and mhat_report.json (K3, K4, S1), run in the
 # image from this run's code snapshot.
