@@ -174,6 +174,22 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   allocated (64G had made Slurm allocate cores for the memory) → `-c 2 --mem 12G -t 00:20:00`; theories 591 s, 26.2 GB,
   6.2 of 8 cores → `-c 8 --mem 40G -t 00:45:00`; figure11 55 s, 1.6 GB, 2.4 of 5 → `-c 2 --mem 4G -t 00:20:00`; setup
   130 s, 1.2 GB, 1.2 of 4 → `-c 2 --mem 4G`. m̂, labels and induction are sized after their first runs.
+- **Ê exploration 2 (job 54838952, 2026-12-05):** on the same out-of-fold protocol, adding Table A1-style window
+  features (EPS trend/volatility over every window, fundamentals' changes and spread over their five lags) raised
+  Ê(h1) R² from 0.755 to 0.772 and the sticky theory's pooled-CV R² from 0.118 to 0.148 (paper 0.183); a stronger
+  booster (255 leaves, 3,000 iterations) added nothing (0.770 / 0.148), and a residual on last quarter's EPS was
+  worse (0.727 / 0.137). This validated stage 2b (the fuller Table A1 windows, 12 monthly lags).
+- **Real-data induction search, first measurement (job 54839317, run `20261205-133430-induction-PQRjau`, no LLM
+  spend):** 305,815 search rows (folds 1–5 with finite m̂), 570 admitted columns in 76 families (paper 521/74); one
+  round of 500 × 3 took 571 s on 12 cores with a 10.3 GB peak, but CPU/wall was only 2.7 (22%), so induction rounds
+  run on 4 cores with 16G. Round-1 frontier (R̂² against m̂, p̂_bind): a smoothed-Ê-minus-lagged-consensus gap
+  (0.343, 0.68) and sticky terms modulated by gates on Ê, sticky or the lagged consensus (0.318–0.339) — the sticky
+  family the paper's best theories come from.
+- **LLM budget approved by the user (2026-12-05): ~$45** (labels capped at $30 for 1,000 fills, induction at $15);
+  spend before it $2.58. Chain submitted: labels `…-labels-svTjhu` (54844134) → gate `…-py-3BuZ2v` (54844135);
+  panel `…-panel-KBHuYf` (54844201) → theories `…-7CSktb` (54844206) → m̂ `…-6Jweky` (54844210) and Figure 11 v0
+  `…-figure11-k6LMUg` (54844214); induction (10 rounds) `…-induction-A6rDeC` (54844229) after the gate and m̂;
+  our Figure 11 `…-figure11-DW5lDI` (54844246) after induction.
 - **WRDS pull speed** is set by WRDS: `firm_ratio` ~20-30 min per year and `crsp.msf` ~150-200 s per year
   (full scans per date range), versus seconds for IBES; the pull is split across parallel jobs (resumable).
 
