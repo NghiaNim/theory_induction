@@ -303,3 +303,83 @@ t−1 or earlier), Fig A2, Fig A10.
   CV inside folds 1–4 (the search's R̂²_m̂), with `targets.check` verdicts.
 - `scripts/build_mhat.py --panel FILE --out FILE`: writes the panel with an `mhat` column and `mhat_report.json`
   beside it. `jobs/mhat.sbatch`: one node, 16 cores, OpenMP threads.
+
+## Stage 5b: labels and the random-forest proxy p̂_bind
+
+Spec for `src/theory_induction/labels.py`, `src/theory_induction/rf_gate.py`, `scripts/label_fills.py`,
+`scripts/train_gate.py`. Sources: §C.3 (sampling, labels incl. bound-back f′, the calibrated forest), Tables A8–A10.
+
+**Features** (`rf_gate.fill_features(genome, vocab) -> np.ndarray`, names in `FEATURE_NAMES`, 131 = Table A9 Panel
+A). A slot's variable is its column, or for an aggregate slot its family (role, unit and lag of the family's newest
+member). In order:
+- `role:<r>` for r in `vocab.ROLES` (10): slots of that role. `unit:<u>` for u in `vocab.UNITS` (4).
+- `recency:lag0`, `recency:lag1_3`, `recency:lag4plus`, `recency:nolag` (4): slots by the variable's newest lag
+  (`Column.lag`; `nolag` only for a variable without one).
+- `family_kind:lag`, `family_kind:horizon`, `family_kind:machine` (3): aggregate slots by `Family.kind`.
+- `family_hash:<b>` (16): aggregate slots by `zlib.crc32(family name) % 16`; `column_hash:<b>` (32): column slots
+  by `zlib.crc32(column name) % 32`.
+- `pair:<a>|<b>` (55): unordered role pairs including a role with itself, a ≤ b in `ROLES` order; value = pairs of
+  slots (i < j) with those roles.
+- `n_slots`, `n_ordered_family_slots` (aggregate slots), `n_unordered_family_slots` (0: every family is ordered),
+  `same_unit` (1 if all slots share a unit), `n_units`, `n_roles`, `units_precheck` (1 if `gate.UnitsGate` says the
+  fill mixes units).
+
+**Forest**: `train_rf_gate(X, y, seed=0, holdout=0.1) -> (RFGate, report)`: a seeded random held-out split
+(`round(holdout × n)` rows), `CalibratedClassifierCV(RandomForestClassifier(n_estimators=500, random_state=seed,
+n_jobs=-1), method="sigmoid", cv=5)` fit on the rest; report `n_train, n_heldout, positive_rate, train_auc,
+train_accuracy, heldout_auc, heldout_accuracy` (accuracy at 0.5). `RFGate.p_bind(genome, vocab)`: 1.0 for the
+single-slot spines (`single_col`, `single_agg`: "automatically deemed bindable"), else the calibrated probability
+of label 1. `RFGate.save(path)` / `RFGate.load(path)` (pickle). Held-out share 10% (the paper's 60 of 5,313 is too
+few to read an AUC from; a replication choice).
+
+**Labels** (`labels.py`):
+- `sample_genomes(rng, vocab, n, columns=None, families=None, p_unary=0.15)`: a spine uniformly from the 72, slots
+  filled at random (`spines.random_genome`), at most two unary operations.
+- `render_with_params(expr, params) -> str`: the expression with fitted numbers in place of its wildcards.
+- `genome_from_expr(expr, vocab) -> Genome | None`: the spine-and-fill reading of a binder expression: unify with
+  each spine template, `+` and `*` commutative, any column or aggregate of a family in a slot, at most two unary
+  operations (`spines.UNARY_OPS`) wrapping slot terms; None if no spine fits.
+- `label_genome(genome, client, prompts, vocab, fit_fn) -> list[LabeledExample(genome, label, source, ...)]`:
+  single-slot spines → one example, label 1, source `single_slot`, no LLM call. Otherwise `fit_fn(expr) ->
+  (params, fitted_coef)` (in production: constants fit against m̂ on folds 1–4, the coefficient from the joint
+  regression), `binding.check_bindable` on the expression rendered with those numbers → the sampled example (label =
+  bindable, source `sampled`), then one `bound_back` example (label 1) per distinct bound-back genome that maps onto
+  a spine and is not in the sampled genome's class.
+- `scripts/label_fills.py`: samples genomes from the admitted vocabulary, labels them with a thread pool (LLM calls
+  are I/O-bound), appends each fill's examples to a JSONL as it finishes (a rerun skips done fills; the LLM disk
+  cache makes repeats free), stops cleanly at the budget. `scripts/train_gate.py --labels FILE --out gate.pkl`:
+  features, forest, `gate_report.json` with the S2 check.
+
+## Stage 6: induction rounds on real data
+
+Spec for `src/theory_induction/induction.py` and `scripts/run_induction.py`. Sources: §4.5–4.7 (search under the
+gate, marginal R² rounds), §C.4 (projection of the Pareto frontier, selection), fn 26 (some rounds keep two
+theories; the last round reruns earlier rounds under new seeds).
+
+- `InductionConfig(rounds=10, restarts=3, ga=GAConfig(pop_size=60, n_generations=500, elite=20, n_immigrants=8,
+  row_subsample=8000, n_jobs=8), select_tol=0.001, min_gain=0.001, frontier_max=20, seed=0)`: the adopted
+  500 × 3 budget per round.
+- `residual_coefficient(expr, params, frame, target, folds, controls) -> float`: the coefficient on f in the OLS of
+  the target on [1, f, controls] over fold 1–4 rows with a finite target (the proposer's
+  `fitted_residual_coefficient`, "with controls partialled out").
+- `marginal_r2(exprs, frame, target, folds, controls, init=None) -> (params, r2)`: inner constants by
+  `fit.fit_inner` (final mode) on folds 1–4 with the controls, then `fit.cv_r2` with the controls minus `cv_r2` of
+  the controls alone (0 without controls): the search's objective, refit.
+- `project(frontier, client, prompts, frame, target, folds, vocab, controls, max_n) -> list[ProjectedPair]`: the
+  frontier candidates in descending R̂², at most `max_n`; each rendered with its fitted constants and sent through
+  `binding.check_bindable` with its residual coefficient; every bound expression that parses becomes
+  `ProjectedPair(description, theory_id, expr_text, params, r2_marginal, nodes, source_expr)` with constants refit
+  by `marginal_r2` (C.4: "refitting the constants then gives the bindable functions that come back").
+- `select(pairs, tol) -> ProjectedPair | None`: the highest marginal R²; among pairs within `tol` of it, the fewest
+  nodes; the first on ties. This automates the researcher's choice ("pick the highest-scoring pair … or prefer a
+  much simpler one at nearly the same fit"); a replication choice. One theory per round.
+- `run_induction(cfg, frame, target, folds, vocab, gate, client, prompts, out_dir, columns=None, families=None)
+  -> list[Theory]`: round r: controls = the found theories' predictions (their expressions at their constants, on
+  all rows); `search.run_search_restarts` with seeds `cfg.seed + 100 r + k`, k < restarts, under `gate`; `project`;
+  `select`; stop when nothing is selected or its marginal R² < `min_gain`. After each round it writes
+  `out_dir/round_<r>.json` (frontier, all projected pairs, the selection) and `out_dir/theories.json` (a list of
+  `{"name", "exprs", "init", "description", "round", "r2_marginal"}`, the format `scripts/figure11.py --theories`
+  reads); an existing `round_<r>.json` is loaded instead of rerun (resume after a time-out).
+- `scripts/run_induction.py --panel FILE --gate gate.pkl --prompts DIR --out DIR [--rounds] [--budget USD]
+  [--jobs N]`: search on folds 1–4 against `mhat`, vocabulary restricted to admitted columns (Table A4: non-missing
+  on ≥ 50% of the scored rows), zero-filled; `jobs/induction.sbatch`.

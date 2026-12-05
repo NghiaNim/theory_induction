@@ -108,6 +108,19 @@ def test_push_sends_code_and_git(sh):
     assert git(sh.project, "rev-parse", "HEAD") == git(REPO, "rev-parse", "HEAD")
 
 
+def test_push_skips_git_worktree_metadata(sh, fake_repo):
+    """.git/worktrees/ is local bookkeeping that changes while agents work; rsync must not try to send it."""
+    subprocess.run(["git", "init", "-q", str(fake_repo)], check=True)
+    meta = fake_repo / ".git" / "worktrees" / "agent-x"
+    meta.mkdir(parents=True)
+    (meta / "locked").write_text("in use\n")
+    (meta / "HEAD").write_text("ref: refs/heads/x\n")
+    r = sh.run("push", script=fake_repo / "scripts" / "sherlock")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (sh.project / ".git" / "HEAD").exists()
+    assert not (sh.project / ".git" / "worktrees").exists()
+
+
 def test_push_never_sends_secrets_or_data(sh):
     r = sh.run("push")
     assert r.returncode == 0, r.stdout + r.stderr
