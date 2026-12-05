@@ -22,7 +22,19 @@ scripts/sherlock plan synthetic --vocab full ARGS          # cores, time, memory
 scripts/sherlock submit --auto [--free N] synthetic ARGS   # submit with that plan; your -c/-t/--mem win; meta.json "sizing"
 scripts/sherlock calibrate                                 # refit jobs/sizing.json from finished runs; review and commit it
 .venv/bin/python scripts/summarize_synthetic.py results/sherlock/RUN...  # per-seed table + verdict (rules v1, v2)
+# Real-data pipeline (docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md), on Sherlock; ARGS take absolute
+# paths or paths relative to the run dir (jobs cd there; $RUN_DIR/$WORK in ARGS are not expanded). Chain with
+# --dependency=afterok:JOB before the job name.
+scripts/sherlock submit panel                                              # raw WRDS -> out/panel.parquet + summary.json (D1-D4)
+scripts/sherlock submit theories --panel P --raw R --out out/panel_full.parquet  # fundamentals, yhat, theory cols, known.json (K1/K2)
+scripts/sherlock submit mhat --panel P --out out/panel_mhat.parquet        # black box + mhat_report.json (K3/K4/S1)
+scripts/sherlock submit figure11 --panel P --out out --published           # Figure 11 with the paper's ten theories (stage 3)
+scripts/sherlock submit labels --panel P --prompts DIR --out F --n N --budget USD   # LLM labels (paid; key via `secrets`)
+uv run python scripts/train_gate.py --labels F --out gate.pkl              # RF bindability proxy + gate_report.json (S2)
+scripts/sherlock submit induction --panel P --gate G --prompts DIR --out out --budget USD  # induction rounds -> theories.json
+scripts/sherlock submit figure11 --panel P --out out --theories theories.json         # our Figure 11 (stage 7)
 ```
+LLM prompts live in git-ignored `data/prompts/` (unreleased-paper text), copied to `$PROJECT/data/prompts` on Sherlock.
 
 `/eval` wraps `scripts/eval`. Every mode keeps `-W error::RuntimeWarning`; full output lands in `results/evals/`
 and the summary names the log. Don't call `uv run pytest` directly.
