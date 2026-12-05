@@ -279,3 +279,27 @@ temperature 0.3, up to 4,096 output tokens. The system prompt is marked for prom
 **Secrets**: `scripts/sherlock secrets` sends only allow-listed keys (`OPEN_ROUTER_KEY`) from `.env`, never the
 passwords the file also holds; it refuses (non-zero exit, nothing written) when no allow-listed key is present, and
 prints the key names it sent, never values.
+
+## Stage 4: the black box m̂
+
+Spec for `src/theory_induction/mhat.py` and `scripts/build_mhat.py`. Source: §2.2, §A.4 (stacked ensemble,
+rotating 5-fold CV over folds 1–5, NNLS stack; inputs: fundamentals dated t or earlier, forecast information dated
+t−1 or earlier), Fig A2, Fig A10.
+
+- Features (`mhat_feature_columns(columns)`): every non-machine vocabulary column (all consensus, disagreement and
+  revision readings stop at F_{t−1}; realized EPS and errors resolve by F_t; market data stop the month before F_t),
+  the `fr_*` fundamentals, `mcap`, `fqtr`. Never: `F_t`, `dF`, `Y_next*`, `numest_t` (time-t forecast
+  information), `yhat_*`/`theory_*` (Table A1 has no Ê), keys, dates, `fold`, `in_panel`, `cfacshr`.
+- Rows: m̂ is defined on panel rows of folds 1–5 with a finite ΔF (the rows every R² is scored on) and NaN elsewhere.
+- Base models (a replication choice standing in for the paper's 24 GBT/NN/sequence models): three scikit-learn
+  `HistGradientBoostingRegressor` configurations, `MHAT_MODELS` = {"hgb_fast": lr 0.1, 255 leaves, min 200 per
+  leaf; "hgb_deep": lr 0.05, 127 leaves, min 100 per leaf, L2 1.0; "hgb_shallow": lr 0.05, 31 leaves, min 50 per
+  leaf}, each with up to 2,000 iterations, early stopping on 10% (patience 50), `random_state=seed`. Each is fit
+  out of fold with `yhat.fit_oof` (rotating over folds 1–5).
+- Stack: `nnls_stack(P, y) -> weights` (scipy `nnls`, no intercept) on the pooled out-of-fold predictions; m̂ =
+  P @ weights.
+- `mhat_report(panel, mhat, base_preds)`: K3 = R² of m̂ on ΔF (pooled folds 1–5), each base model's R², K4 = the
+  five known theories combined against m̂ (`known.pooled_cv_r2` with y = m̂), S1 = sticky against m̂ with rotating
+  CV inside folds 1–4 (the search's R̂²_m̂), with `targets.check` verdicts.
+- `scripts/build_mhat.py --panel FILE --out FILE`: writes the panel with an `mhat` column and `mhat_report.json`
+  beside it. `jobs/mhat.sbatch`: one node, 16 cores, OpenMP threads.
