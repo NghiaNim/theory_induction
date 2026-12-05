@@ -3,9 +3,9 @@
 
 * Features (§A.4: fundamentals dated t or earlier, forecast information dated t-1 or earlier): every non-machine
   vocabulary column (consensus, disagreement and revision readings stop at F_{t-1}; realized EPS and errors resolve
-  by F_t; market data stop the month before F_t), the `fr_*` fundamentals, `mcap` and `fqtr`. Never time-t
-  forecast information (`F_t`, `numest_t`), the target (`dF`, `Y_next*`), the Ê and theory columns (Table A1 has
-  no Ê), keys, dates or folds.
+  by F_t; market data stop the month before F_t), the `fr_*` fundamentals, the Table A1 lag windows of EPS and
+  fundamentals (`win_*`, stage 2b), `mcap` and `fqtr`. Never time-t forecast information (`F_t`, `numest_t`), the
+  target (`dF`, `Y_next*`), the Ê and theory columns (Table A1 has no Ê), keys, dates or folds.
 * Rows: in-panel rows of folds 1-5 with a finite ΔF, the rows every R^2 is scored on. Each base model is fit out of
   fold over them (`yhat.fit_oof`, rotating over folds 1-5); other rows (the holdout fold 0 among them) are never
   read and stay NaN.
@@ -46,10 +46,11 @@ TARGET_IDS = ("K3_mhat", "K4_all_five_on_mhat", "S1_sticky_on_mhat")
 
 
 def mhat_feature_columns(columns: Iterable[str]) -> list[str]:
-    """m-hat's features among `columns`, in their order: non-machine vocabulary columns, `fr_*`, `mcap`, `fqtr`."""
+    """m-hat's features among `columns`, in their order: non-machine vocabulary columns, `fr_*`, `win_*`, `mcap`,
+    `fqtr`."""
     roles = {c: col.role for c, col in quarterly_vocabulary().columns.items()}
     return [c for c in columns
-            if (c in roles and roles[c] not in MACHINE_ROLES) or c in EXTRA_FEATURES or c.startswith("fr_")]
+            if (c in roles and roles[c] not in MACHINE_ROLES) or c in EXTRA_FEATURES or c.startswith(("fr_", "win_"))]
 
 
 def mhat_models(seed: int = 0) -> dict[str, Callable[[], HistGradientBoostingRegressor]]:

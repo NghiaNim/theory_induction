@@ -162,7 +162,7 @@ fold), §2.2 (Fig 1 protocol).
 `wrdsapps_finratio.firm_ratio` (monthly by PERMNO, `public_date` = month end): every numeric column except the
 identifiers (`gvkey, permno, adate, qdate, public_date, ticker, cusip`) and the two forward PEG ratios
 (`peg_1yrforward, peg_ltgforward`), which embed analyst forecasts and would leak the revision window. Each ratio is
-winsorized 1/99 within `public_date` month, then read at lags N ∈ {1, 2, 3, 6, 12} months before S_t's month
+winsorized 1/99 within `public_date` month, then read at lags N ∈ {1, …, 12} months before S_t's month (stage 2b; the first build used {1, 2, 3, 6, 12})
 (fundamentals run up to the month before F_t): columns `fr_<name>_b<N>mo`, float32. Ratios carry no share basis.
 This is our stand-in for Table A1's 99 fundamentals × 3 clocks (a replication choice: the firm-ratio suite at five
 monthly lags; no per-share reconstructions, no quarterly/annual clocks).

@@ -3,8 +3,9 @@ docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md).
 
 `wrdsapps_finratio.firm_ratio` is monthly by PERMNO (`public_date` = month end). Every numeric ratio except the
 identifiers and the two forward PEG ratios (they embed analyst forecasts) is winsorized 1/99 within `public_date`
-month, then read at N months before the statement month S_t: `fr_<name>_b<N>mo`, float32. Ratios carry no share
-basis. A replication choice standing in for Table A1's 99 fundamentals x 3 clocks.
+month, then read at N = 1..12 months before the statement month S_t (Table A1: monthly clock, 12 months; stage 2b):
+`fr_<name>_b<N>mo`, float32. Ratios carry no share basis. A replication choice standing in for Table A1's
+99 fundamentals x 3 clocks (only the monthly clock is built).
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import pandas as pd
 
 FR_EXCLUDE = ("gvkey", "permno", "adate", "qdate", "public_date", "ticker", "cusip",
               "peg_1yrforward", "peg_ltgforward")
-FR_LAGS = (1, 2, 3, 6, 12)
+FR_LAGS = tuple(range(1, 13))
 
 
 def month_index(dates) -> np.ndarray:

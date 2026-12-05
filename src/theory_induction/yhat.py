@@ -1,9 +1,10 @@
 """The forecast-blind ML expectation Ê, out of fold, and the known theories' revision columns (stage 2 of
 docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md; paper Fig A8, Table A3 "Estimated", §A.5, fn 40).
 
-* Ê_hj (j = 1, 2, 3) predicts `Y_next{,2,3}` from announced EPS, market data, fundamentals and the fiscal quarter:
-  nothing containing a consensus, forecast error, revision, dispersion or analyst count. Out of fold: the model for
-  fold i trains on the other folds of 1-5; holdout (0) and non-panel (-1) rows are never used and stay NaN.
+* Ê_hj (j = 1, 2, 3) predicts `Y_next{,2,3}` from announced EPS, market data, fundamentals, their Table A1 lag
+  windows (`win_*`, stage 2b) and the fiscal quarter: nothing containing a consensus, forecast error, revision,
+  dispersion or analyst count. Out of fold: the model for fold i trains on the other folds of 1-5; holdout (0) and
+  non-panel (-1) rows are never used and stay NaN.
 * `yhat_q_h<j>_b<N>qtr` at row t = Ê_hj of row t-N (the ticker's rows ordered by `stmt`), on row t's share basis.
 * `theory_<name>_q_b<N>qtr`: FIRE, sticky, adaptive, diagnostic-only and constant-gain (gamma = 1) revisions at row
   t-N, on row t's basis. Ê_r[T] is row r's Ê for target period T, matched on `target_pends{,2,3}`.
@@ -36,9 +37,11 @@ SMALL_FIT = 20_000
 
 
 def ehat_feature_columns(columns: Iterable[str]) -> list[str]:
-    """Forecast-blind features among `columns`: announced EPS, returns, prices, `mcap`, `fqtr`, fundamentals."""
+    """Forecast-blind features among `columns`: announced EPS, returns, prices, `mcap`, `fqtr`, fundamentals and
+    the lag windows of EPS and fundamentals (`win_*`)."""
     roles = {c: col.role for c, col in quarterly_vocabulary().columns.items()}
-    return [c for c in columns if roles.get(c) in FEATURE_ROLES or c in ("mcap", "fqtr") or c.startswith("fr_")]
+    return [c for c in columns
+            if roles.get(c) in FEATURE_ROLES or c in ("mcap", "fqtr") or c.startswith(("fr_", "win_"))]
 
 
 def fiscal_quarter(rows: pd.DataFrame, annual: pd.DataFrame | None = None) -> np.ndarray:

@@ -1,14 +1,15 @@
-"""Complete the stage-1 panel: fundamentals, Ê out of fold, the yhat and theory columns, and known-theory R^2.
+"""Complete the stage-1 panel: fundamentals, lag windows, Ê out of fold, the yhat and theory columns, known-theory R^2.
 
-Spec: docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md, "Stage 2".
+Spec: docs/superpowers/specs/2026-12-05-real-data-pipeline-design.md, "Stage 2" and "Stage 2b" (Table A1 windows).
     uv run python scripts/build_theories.py --panel results/panel/panel.parquet --raw data/raw \
         --out results/theories/panel_full.parquet
 On Sherlock (jobs/theories.sbatch): scripts/sherlock submit theories --panel P --raw "$WORK/raw" --out OUT
 
 Reads the panel parquet (scripts/build_panel.py), <raw>/wrdsapps_finratio.firm_ratio/*.parquet and the annual
-`pends` of <raw>/ibes.actu_epsus (fiscal year ends, for `fqtr`). Writes OUT (the panel plus `fr_*`, `fqtr`,
-`yhat_q_*` and `theory_*` columns) and known.json next to it: each known theory and all five, pooled 5-fold CV and
-fold-5 R^2 on ΔF over in-panel rows (null where it can't be computed), with the K1/K2 verdicts.
+`pends` of <raw>/ibes.actu_epsus (fiscal year ends, for `fqtr`). Writes OUT (the panel plus `fr_*`, `fqtr`, the
+`win_*` lag windows of EPS and fundamentals, `yhat_q_*` and `theory_*` columns) and known.json next to it: each
+known theory and all five, pooled 5-fold CV and fold-5 R^2 on ΔF over in-panel rows (null where it can't be
+computed), with the K1/K2 verdicts.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import pyarrow.parquet as pq
 from theory_induction.fundamentals import build_fundamentals
 from theory_induction.known import known_theory_report
 from theory_induction.targets import check, load_targets
+from theory_induction.windows import eps_windows, fundamental_windows
 from theory_induction.yhat import (HORIZONS, TARGETS, default_model, ehat_feature_columns, ehat_frame, fiscal_quarter,
                                    theory_columns, yhat_columns)
 
@@ -106,7 +108,11 @@ def main(argv: list[str] | None = None) -> dict:
     if annual is None:
         log(f"no annual actuals under {args.raw / ACTUALS}: fqtr is the calendar quarter of pends")
     fund["fqtr"] = fiscal_quarter(panel, annual).astype(np.float32)
-    panel = pd.concat([panel.drop(columns=[c for c in fund.columns if c in panel.columns]), fund], axis=1)
+    windows = [eps_windows(panel), fundamental_windows(fund)]  # Table A1: trend and volatility over every lag window
+    log(f"lag windows: {windows[0].shape[1]} EPS, {windows[1].shape[1]} fundamentals")
+    added = [fund, *windows]
+    panel = pd.concat([panel.drop(columns=[c for a in added for c in a.columns if c in panel.columns]), *added], axis=1)
+    del fund, windows, added
 
     features = ehat_feature_columns(panel.columns)
     log(f"Ê features: {len(features)}")
