@@ -9,6 +9,13 @@ previous row's statement date, and the market columns from S_t's month. Every pe
 of S_t's month: a value observed in month d is multiplied by f(S_t)/f(d), f = CRSP cfacshr (cfacpr for prices) of
 the row's PERMNO, a missing factor counting as 1.
 
+Winsorization (Table A2 notes) comes last, once: raw series are not winsorized. After every value is on the row's
+basis, each value column (F_t, F_prev, Y_next*, every non-count vocabulary column: levels, disagreement statistics,
+revisions, errors, prices, returns) is clipped to its 1%/99% quantiles within the row's statement month, the bounds
+being pandas' default (linear) quantiles over the in-panel rows of that month, applied to every base row of that month.
+dF is winsorized F_t minus winsorized F_prev, not winsorized again; the counts (numest, numup, numdown, numest_t),
+keys, cfacshr and mcap are not winsorized.
+
 Vectorized throughout: tables join through integer keys (ticker code, month, fiscal-period month), lags are index
 arithmetic on the sorted base rows, CRSP values are dense (PERMNO, month) arrays. Fiscal periods (`pends`,
 `fpedats`) are identified by their calendar month; one consensus snapshot per (ticker, month), the latest `statpers`.
@@ -128,8 +135,8 @@ def panel_summary(panel: pd.DataFrame) -> dict[str, float]:
 
 def build_panel(raw: dict[str, pd.DataFrame], cfg: PanelConfig = PanelConfig()) -> pd.DataFrame:
     """Base rows of every IBES ticker (in_panel marks the sample), keys, target, folds and the vocabulary columns."""
-    cons = _consensus(raw["ibes.statsumu_epsus"], cfg.winsor)
-    act = _actuals(raw["ibes.actu_epsus"], cfg.winsor)
+    cons = _consensus(raw["ibes.statsumu_epsus"])
+    act = _actuals(raw["ibes.actu_epsus"])
     codes = pd.Index(sorted(set(cons["ticker"].unique()) | set(act["ticker"].unique())))
     C = _Cons(cons, codes)
     qa = _Acts(act[act["pdicity"] == "QTR"], codes)
@@ -150,7 +157,7 @@ def build_panel(raw: dict[str, pd.DataFrame], cfg: PanelConfig = PanelConfig()) 
     permno = _link(tc, stmt, raw["wrdsapps_link_crsp_ibes.ibcrsphist"], codes)
     common = _common_stock(permno, stmt, raw["crsp.msenames"])
     perms = np.unique(permno[permno >= 0])
-    X = _Crsp(raw["crsp.msf"], perms, cfg.winsor)
+    X = _Crsp(raw["crsp.msf"], perms)
     pidx = np.searchsorted(perms, permno)
     pidx = np.where(permno >= 0, pidx, -1)
     fs, fp = X.cell(X.cfs, pidx, M), X.cell(X.cfp, pidx, M)
@@ -278,6 +285,15 @@ def build_panel(raw: dict[str, pd.DataFrame], cfg: PanelConfig = PanelConfig()) 
     fold = _folds(tc, in_panel, mcap, cfg)
     log.info("in panel %d rows, %d firms", in_panel.sum(), len(np.unique(tc[in_panel])))
 
+    # Winsorization: every value column on the row's basis, within the statement month (bounds from in-panel rows).
+    levels = np.column_stack([F_t, F_prev, Y[1], Y[2], Y[3]])
+    if cfg.winsor:
+        counts = tuple(f"{stat}_aq_" for stat in COUNT_STATS)
+        values = np.array([j for j, c in enumerate(cols) if not c.startswith(counts)], dtype=np.int64)
+        _winsorize_by_month(out, values, M, in_panel, *cfg.winsor)
+        _winsorize_by_month(levels, np.arange(levels.shape[1]), M, in_panel, *cfg.winsor)
+    F_t, F_prev, Y[1], Y[2], Y[3] = levels.T
+
     perm_col = pd.array(np.where(permno >= 0, permno, 0), dtype="Int64")
     perm_col[permno < 0] = pd.NA
     keys_df = pd.DataFrame({
@@ -302,8 +318,8 @@ def build_panel(raw: dict[str, pd.DataFrame], cfg: PanelConfig = PanelConfig()) 
 # ------------------------------------------------------------------------------------------------ raw tables
 
 
-def _consensus(df: pd.DataFrame, winsor) -> pd.DataFrame:
-    """US-firm USD EPS consensus at fpi 1-2 and 6-9, one snapshot per (ticker, month), winsorized per (month, fpi)."""
+def _consensus(df: pd.DataFrame) -> pd.DataFrame:
+    """US-firm USD EPS consensus at fpi 1-2 and 6-9, one snapshot per (ticker, month), as stored (not winsorized)."""
     fpi = pd.to_numeric(df["fpi"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     keep = np.isin(fpi, QUARTER_FPI + ANNUAL_FPI) & _is(df, "measure", "EPS") & _flag(df, "usfirm") \
         & _usd(df, "curcode")
@@ -321,16 +337,12 @@ def _consensus(df: pd.DataFrame, winsor) -> pd.DataFrame:
     out = out.drop_duplicates(["tm", "fpi"])
     out["range"] = out["highest"] - out["lowest"]
     out["meanmed"] = out["meanest"] - out["medest"]
-    if winsor:
-        g = out["m"] * 16 + out["fpi"]
-        for c in ("meanest", "stdev", "range", "meanmed"):
-            out[c] = winsorize_by(out[c], g, *winsor)
     return out
 
 
-def _actuals(df: pd.DataFrame, winsor) -> pd.DataFrame:
-    """US-firm USD EPS actuals, one per (ticker, periodicity, fiscal period): the earliest announcement; winsorized
-    per announcement month, quarterly and annual separately."""
+def _actuals(df: pd.DataFrame) -> pd.DataFrame:
+    """US-firm USD EPS actuals, one per (ticker, periodicity, fiscal period): the earliest announcement; not
+    winsorized."""
     pdicity = df["pdicity"].to_numpy(dtype=object)
     keep = np.isin(pdicity, ["QTR", "ANN"]) & _is(df, "measure", "EPS") & _flag(df, "usfirm") & _usd(df, "curr_act")
     df = df.loc[keep]
@@ -341,10 +353,7 @@ def _actuals(df: pd.DataFrame, winsor) -> pd.DataFrame:
               & out["value"].notna().to_numpy()]
     out["ann_m"] = _month_of_day(out["ann_day"].to_numpy())
     out["pm"] = _month_of_day(out["pends_day"].to_numpy())
-    out = out.sort_values("ann_day", kind="stable").drop_duplicates(["ticker", "pdicity", "pm"])
-    if winsor:
-        out["value"] = winsorize_by(out["value"], out["ann_m"] * 2 + (out["pdicity"] == "ANN"), *winsor)
-    return out
+    return out.sort_values("ann_day", kind="stable").drop_duplicates(["ticker", "pdicity", "pm"])
 
 
 class _Cons:
@@ -447,10 +456,10 @@ def _common_stock(permno, day, names: pd.DataFrame) -> np.ndarray:
 
 class _Crsp:
     """Monthly CRSP values as dense (PERMNO, month) arrays for the rows' PERMNOs; the extra last row and column hold
-    the defaults (factor 1, value NaN) for a missing PERMNO or month. Returns and |price| are winsorized per month
-    across all of crsp.msf; a zero price is missing (CRSP's no-price code)."""
+    the defaults (factor 1, value NaN) for a missing PERMNO or month. Values as stored (not winsorized); a zero price
+    is missing (CRSP's no-price code)."""
 
-    def __init__(self, msf: pd.DataFrame, perms: np.ndarray, winsor):
+    def __init__(self, msf: pd.DataFrame, perms: np.ndarray):
         p = _num(msf["permno"])
         p = np.where(np.isfinite(p), p, -1).astype(np.int64)
         m = _month_of_day(_day(_dates(msf["date"])))
@@ -458,9 +467,6 @@ class _Crsp:
         prc = np.abs(_num(msf["prc"]))
         prc[prc == 0] = np.nan
         mcap = prc * _num(msf["shrout"])
-        if winsor:
-            ret = winsorize_by(pd.Series(ret), pd.Series(m), *winsor).to_numpy()
-            prc = winsorize_by(pd.Series(prc), pd.Series(m), *winsor).to_numpy()
         i = np.minimum(np.searchsorted(perms, p), max(len(perms) - 1, 0))
         hit = np.flatnonzero((m >= 0) & (p >= 0) & (_take(perms, i, -1) == p)) if len(perms) else np.array([], int)
         self.m0 = int(m[hit].min()) if len(hit) else 0
@@ -492,6 +498,50 @@ def _folds(tc, in_panel, mcap, cfg: PanelConfig) -> np.ndarray:
 
 
 # ------------------------------------------------------------------------------------------------ helpers
+
+
+def _winsorize_by_month(a: np.ndarray, cols: np.ndarray, month: np.ndarray, sample: np.ndarray, lower: float,
+                        upper: float, chunk: int = 64) -> None:
+    """In place: clip columns `cols` of `a` (rows x columns) to their [lower, upper] quantiles within each month. The
+    bounds are pandas' default (linear) quantiles over the month's `sample` rows, NaN skipped, and apply to every row
+    of the month; a month (or a column within it) without sample values is left as is, and NaN stays NaN."""
+    n = len(month)
+    if n == 0 or len(cols) == 0:
+        return
+    order = np.lexsort((~sample, month))  # by month, its sample rows first
+    m = month[order]
+    start = np.flatnonzero(np.r_[True, m[1:] != m[:-1]])
+    stop = np.r_[start[1:], n]
+    n_sample = np.add.reduceat(sample[order].astype(np.int64), start)
+    blocks = [(s, s + k, e) for s, k, e in zip(start, n_sample, stop) if k > 0]
+    for c in range(0, len(cols), chunk):
+        cc = cols[c:c + chunk]
+        A = np.empty((n, len(cc)), dtype=a.dtype, order="F")  # the chunk's columns, rows in month order
+        for jj, j in enumerate(cc):  # column by column: contiguous gathers and scatters
+            np.take(a[:, j], order, out=A[:, jj])
+        for s, k, e in blocks:
+            lo, hi = _linear_quantiles(A[s:k], lower, upper)
+            B = A[s:e]  # a view: the month's rows
+            np.copyto(B, lo, casting="same_kind", where=B < lo)
+            np.copyto(B, hi, casting="same_kind", where=B > hi)
+        for jj, j in enumerate(cc):
+            a[order, j] = A[:, jj]
+
+
+def _linear_quantiles(block: np.ndarray, *qs: float) -> list[np.ndarray]:
+    """Per-column quantiles of `block` (rows x columns) by linear interpolation, NaN skipped (pandas' default); NaN
+    for a column without values."""
+    s = np.sort(block, axis=0).astype(np.float64)  # NaN sorts last
+    k = len(s) - np.isnan(s).sum(axis=0)
+    top = np.maximum(k - 1, 0)
+    j = np.arange(s.shape[1])
+    out = []
+    for q in qs:
+        pos = q * top
+        i = np.floor(pos).astype(np.int64)
+        lo, hi = s[i, j], s[np.minimum(i + 1, top), j]
+        out.append(lo + (hi - lo) * (pos - i))
+    return out
 
 
 def _quintile(x: np.ndarray) -> np.ndarray:
