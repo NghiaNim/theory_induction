@@ -15,7 +15,8 @@ years not yet announced. So a quarter's statement date is the 15th of the second
   CCC  permno 10003, shrcd 12 (not common stock): base rows, never in the panel
   DDD  permno 10004, common, snapshots missing in 2016-05/06 (one snapshot in the Q1-2016 window) and in
        2016-08/09/10 (none in the Q2-2016 window, so no row for Q2 2016)
-  F000..  filler tickers with consensus rows only (no actuals, no CRSP), for the winsorization eval
+  F000..  filler tickers like AAA (common, no split, base 1.0 + 0.001 i, permno 20000 + i): a cross-section
+          of panel rows in every statement month, for the winsorization evals
 
 Noise the build must filter out: AAA consensus rows with measure 'SAL' (meanest 999) and with usfirm 0
 (meanest 555), and a second AAA actual for 2016Q2 announced later (value 777).
@@ -30,6 +31,7 @@ import pandas as pd
 BASE = {"AAA": 1.00, "BBB": 2.00, "CCC": 0.50, "DDD": 1.50}
 PERMNO = {"AAA": 10001, "BBB": 10002, "CCC": 10003, "DDD": 10004}
 BAD_LINK_PERMNO = 99999
+FILLER_PERMNO = 20000  # filler F<i> gets permno 20000 + i
 SNAP_MONTHS = pd.period_range("2015-01", "2018-12", freq="M")
 CRSP_MONTHS = pd.period_range("2013-01", "2018-12", freq="M")
 QUARTERS = pd.period_range("2014Q1", "2018Q4", freq="Q")  # announced quarters
@@ -88,7 +90,7 @@ def numdown(m) -> int:
 
 
 def eps_q(tk: str, p) -> float:
-    return BASE[tk] + 0.1 * ((qi(_q(p)) * 7) % 5) - 0.15
+    return _base(tk) + 0.1 * ((qi(_q(p)) * 7) % 5) - 0.15
 
 
 def eps_a(tk: str, fy: int) -> float:
@@ -96,11 +98,11 @@ def eps_a(tk: str, fy: int) -> float:
 
 
 def ret(tk: str, m) -> float:
-    return 0.01 * ((mi(_m(m)) * 3) % 7) - 0.03 + 0.001 * BASE[tk]
+    return 0.01 * ((mi(_m(m)) * 3) % 7) - 0.03 + 0.001 * _base(tk)
 
 
 def price(tk: str, m) -> float:
-    return 20.0 + mi(_m(m)) + BASE[tk]
+    return 20.0 + mi(_m(m)) + _base(tk)
 
 
 def cfac(tk: str, m) -> float:
@@ -145,12 +147,13 @@ def fpi_targets(d: date) -> tuple[list[pd.Period], list[int]]:
 def make_raw(fillers: int = 0, outlier: bool = False) -> dict[str, pd.DataFrame]:
     """The five raw tables the panel build reads, keyed by WRDS table name."""
     tickers = list(BASE) + [f"F{i:03d}" for i in range(fillers)]
+    permnos = PERMNO | {tk: FILLER_PERMNO + int(tk[1:]) for tk in tickers if tk not in BASE}
     return {
         "ibes.statsumu_epsus": _statsum(tickers, outlier),
-        "ibes.actu_epsus": _actuals(),
-        "crsp.msf": _msf(),
-        "crsp.msenames": _msenames(),
-        "wrdsapps_link_crsp_ibes.ibcrsphist": _links(),
+        "ibes.actu_epsus": _actuals(tickers),
+        "crsp.msf": _msf(permnos),
+        "crsp.msenames": _msenames(permnos),
+        "wrdsapps_link_crsp_ibes.ibcrsphist": _links(permnos),
     }
 
 
@@ -190,9 +193,9 @@ def _cons_row(tk, d, fiscalp, fpi, fpedats, m, k, mean=None, raw_mean=None, meas
     }
 
 
-def _actuals() -> pd.DataFrame:
+def _actuals(tickers: list[str]) -> pd.DataFrame:
     rows = []
-    for tk in BASE:
+    for tk in tickers:
         for p in QUARTERS:
             a = ann_date(p)
             rows.append(_act_row(tk, a, eps_q(tk, p) * cfac(tk, P(a.strftime("%Y-%m"))), quarter_end(p), "QTR"))
@@ -211,9 +214,9 @@ def _act_row(tk, a: date, value: float, pends: str, pdicity: str) -> dict:
     }
 
 
-def _msf() -> pd.DataFrame:
+def _msf(permnos: dict[str, int]) -> pd.DataFrame:
     rows = []
-    for tk, permno in list(PERMNO.items()) + [("AAA_BAD", BAD_LINK_PERMNO)]:
+    for tk, permno in list(permnos.items()) + [("AAA_BAD", BAD_LINK_PERMNO)]:
         for m in CRSP_MONTHS:
             if tk == "AAA_BAD":
                 r, p, k = 0.5, 999.0, 1.0
@@ -227,17 +230,17 @@ def _msf() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _msenames() -> pd.DataFrame:
+def _msenames(permnos: dict[str, int]) -> pd.DataFrame:
     rows = []
-    for tk, permno in list(PERMNO.items()) + [("AAA_BAD", BAD_LINK_PERMNO)]:
+    for tk, permno in list(permnos.items()) + [("AAA_BAD", BAD_LINK_PERMNO)]:
         rows.append({"permno": permno, "namedt": "2000-01-01", "nameendt": "2030-12-31",
                      "shrcd": 12.0 if tk == "CCC" else 11.0, "exchcd": 1.0, "ticker": tk[:3]})
     return pd.DataFrame(rows)
 
 
-def _links() -> pd.DataFrame:
+def _links(permnos: dict[str, int]) -> pd.DataFrame:
     rows = [{"ticker": tk, "permno": float(permno), "ncusip": "00000000", "sdate": "2000-01-01",
-             "edate": "2030-12-31", "score": 1.0} for tk, permno in PERMNO.items()]
+             "edate": "2030-12-31", "score": 1.0} for tk, permno in permnos.items()]
     rows.append({"ticker": "AAA", "permno": float(BAD_LINK_PERMNO), "ncusip": "00000000", "sdate": "2000-01-01",
                  "edate": "2030-12-31", "score": 4.0})
     return pd.DataFrame(rows)

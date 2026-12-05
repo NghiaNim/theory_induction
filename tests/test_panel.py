@@ -249,16 +249,47 @@ def test_winsorize_by_clips_within_each_group():
     assert np.allclose(out[5:], b.clip(b.quantile(0.1), b.quantile(0.9)))
 
 
-def test_consensus_is_winsorized_within_month_before_the_revision():
+@pytest.fixture(scope="module")
+def crowd():
+    """100 filler firms give every statement month a cross-section; AAA's fpi-6 meanest is 100 in Sep 2016."""
     raw = make_raw(fillers=100, outlier=True)
-    p = build_panel(raw, PanelConfig())
-    s = raw["ibes.statsumu_epsus"]
-    month = s[(s["statpers"] == "2016-09-15") & (s["fpi"] == "6") & (s["measure"] == "EPS") & (s["usfirm"] == 1)]
-    cap = month["meanest"].quantile(0.99)
-    r = row(p, "AAA", "2016Q2")  # statement Sep 15 2016, where AAA's raw fpi-6 meanest is 100
-    assert close(r["F_t"], cap)
-    assert close(r["F_prev"], cons_q("AAA", "2016-06", "2016Q3"))
-    assert close(r["dF"], cap - r["F_prev"])  # built from winsorized levels, not winsorized again
+    return build_panel(raw, NO_WINSOR), build_panel(raw, PanelConfig())
+
+
+def month_bounds(raw_panel, col, month="2016-09"):
+    """1%/99% bounds of a column over the in-panel rows whose statement falls in `month` (pandas' linear quantiles)."""
+    rows = raw_panel[raw_panel["in_panel"] & (raw_panel["stmt"].dt.to_period("M") == pd.Period(month, "M"))]
+    return rows[col].quantile(0.01), rows[col].quantile(0.99)
+
+
+def test_columns_are_winsorized_within_the_statement_month_after_conversion(crowd):
+    raw_panel, p = crowd
+    lo, hi = month_bounds(raw_panel, "F_t")
+    r_raw, r = row(raw_panel, "AAA", "2016Q2"), row(p, "AAA", "2016Q2")  # statement Sep 15 2016
+    assert r_raw["F_t"] == pytest.approx(100.0) and close(r["F_t"], hi)
+    plo, phi = month_bounds(raw_panel, "F_prev")
+    assert close(r["F_prev"], min(max(r_raw["F_prev"], plo), phi))
+    for col in ("EPS_quarter_b0qtr", "Fq1_b1qtr", "F_aq_q2_b0mo", "stdev_aq_q1_b0mo", "prc_t_b1mo", "fe_q_b1qtr",
+                "forecast_revision_q_b1qtr", "Y_next"):
+        clo, chi = month_bounds(raw_panel, col)
+        sep = p["stmt"].dt.to_period("M") == pd.Period("2016-09", "M")
+        got = p.loc[sep & p["in_panel"], col].dropna()
+        assert (got >= clo - 1e-5).all() and (got <= chi + 1e-5).all(), col
+
+
+def test_the_revision_is_built_from_winsorized_levels_and_not_winsorized_again(crowd):
+    raw_panel, p = crowd
+    both = p["F_t"].notna() & p["F_prev"].notna()
+    assert np.allclose(p.loc[both, "dF"], p.loc[both, "F_t"] - p.loc[both, "F_prev"], atol=1e-6)
+    r = row(p, "AAA", "2016Q2")
+    assert close(r["dF"], r["F_t"] - r["F_prev"])
+
+
+def test_counts_and_keys_are_not_winsorized(crowd):
+    raw_panel, p = crowd
+    for col in ("numest_aq_q1_b0mo", "numup_aq_q2_b3mo", "numest_t", "cfacshr"):
+        a, b = raw_panel[col].to_numpy(dtype=float), p[col].to_numpy(dtype=float)
+        assert np.array_equal(np.isnan(a), np.isnan(b)) and np.allclose(a[~np.isnan(a)], b[~np.isnan(b)]), col
 
 
 # ------------------------------------------------------------- folds (section A.2)

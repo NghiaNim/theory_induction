@@ -70,10 +70,17 @@ ZZL's `EPS × cfacshr(statpers)/cfacshr(ann)` applied to every column.
 
 ### Winsorization (Table A2 notes)
 
-Raw variables are winsorized at 1%/99% within calendar month, across tickers, before any lag or difference:
-consensus `meanest`, `stdev`, high−low, mean−median per (`statpers` month, fpi); actuals per announcement month
-(quarterly and annual separately); returns and |price| per CRSP month. Counts are not winsorized. Revisions, errors
-and ΔF are built from the winsorized levels and not winsorized again. Quantiles are pandas' default (linear).
+Revised 2026-12-05 after the first real build (see `decisions.md`): winsorizing each raw series in its own month and
+then converting lagged values to the row's share basis let large reverse splits put converted values far outside the
+cross-section (ΔF SD 1.25 vs the paper's 0.16; R² of F_t on F_{t−1} 0.21 vs 0.924). Column-level winsorization
+reproduces the paper (0.172 and 0.930 on the same rows).
+
+Every value column of the panel, after conversion to the row's basis, is winsorized at 1%/99% within the row's
+statement month: the bounds are pandas' default (linear) quantiles over the in-panel rows of that month and apply to
+every base row of that month. This covers `F_t`, `F_prev`, `Y_next*`, and every non-count vocabulary column (levels,
+disagreement statistics, revisions, errors, prices, returns). Not winsorized: ΔF (= winsorized `F_t` − winsorized
+`F_prev`, "not winsorized again"), the counts (`numest`, `numup`, `numdown`, `numest_t`), keys, `cfacshr`, `mcap`.
+Raw series are not winsorized before conversion (one winsorization only).
 
 ### Columns (Fig A8; row t, after conversion to the row's basis)
 
