@@ -36,6 +36,14 @@ scripts/sherlock submit figure11 --panel P --out out --theories theories.json   
 ```
 LLM prompts live in git-ignored `data/prompts/` (unreleased-paper text), copied to `$PROJECT/data/prompts` on Sherlock.
 
+**Long jobs get a watcher (rule).** Whenever a job or dependency chain will run longer than ~30 min, start a watcher
+in the background (`Agent`, `subagent_type: "watcher"`, `.claude/agents/watcher.md`), or hand the user the watcher
+prompt to run in its own session with `/loop`. It is read-only and bounded: checks at most every 10 min with
+`ssh -o BatchMode=yes`, reads job states, log tails and checkpoints (`scripts/sherlock peek`), reports a one-line
+status each check and flags anomalies (FAILED/TIMEOUT/OOM, tracebacks, OpenRouter 4xx/5xx, spend near the cap, no
+progress for two expected intervals, numbers far from the expected ranges you give it), never cancels, resubmits or
+edits anything, and stops when the watched jobs end. Give it the job IDs, run IDs, expected durations and numbers.
+
 `/log` dispatches the `scribe` agent (`.claude/agents/scribe.md`), which appends to `docs/log/`, commits only that, runs
 the pre-push checks and pushes the branch. A Stop hook (`scripts/scribe-check`, `.claude/settings.json`) asks for it when
 commits since the last log entry exist, at most every 30 min (`SCRIBE_INTERVAL` seconds).
