@@ -6,9 +6,10 @@ fill, shift a column's lag, move the fills onto another spine, toggle a unary de
 (each slot inherited from either parent), and random immigrants. Returns the Pareto frontier of R^2 vs p_bind.
 
 Parallel evaluation (`GAConfig.n_jobs > 1`) changes speed, never results. Only the fits run in worker processes,
-one batch at a time: the initial population, each generation's local-search neighbours, and its children plus
-immigrants. Everything else stays in this process in the serial order: every RNG draw, the gate, the feasibility
-retries (they depend on p_bind, never on a fit) and the cache, whose keys keep their serial insertion order.
+one batch at a time: the initial population, each generation's local-search neighbours, its children plus
+immigrants, and (`GAConfig.rescore_top`) the final full-row refits. Everything else stays in this process in the
+serial order: every RNG draw, the gate, the feasibility retries (they depend on p_bind, never on a fit) and the
+cache, whose keys keep their serial insertion order.
 
 Progress (`GAConfig.progress_every`, a `progress` callback) is reported from this process and reads the search's
 state without changing it.
@@ -61,12 +62,18 @@ class GAConfig:
     local_search_max: int = 60
     # Generations between progress reports to `run_search(progress=...)`; 0 = none. Results do not depend on it.
     progress_every: int = 25
+    # Our addition: after the evolution, refit the best `rescore_top` kept candidates (by subsample score) on every
+    # search row and build the frontier from those scores; 0 = off (frontier on subsample scores). Subsample scores
+    # overstate a large search's winners, and restarts draw different subsamples (docs/replication/decisions.md).
+    rescore_top: int = 0
 
     def __post_init__(self):
         if self.n_jobs < 1:
             raise ValueError(f"n_jobs must be at least 1, got {self.n_jobs}")
         if self.progress_every < 0:
             raise ValueError(f"progress_every must be 0 (off) or more, got {self.progress_every}")
+        if self.rescore_top < 0:
+            raise ValueError(f"rescore_top must be 0 (off) or more, got {self.rescore_top}")
 
 
 @dataclass(frozen=True)
@@ -203,6 +210,15 @@ class _FitData:
     def from_compact(cls, d: dict) -> "_FitData":
         return cls(frame_from_compact(d), d["y"], d["folds"], d["controls"], d["base"], d["seed"])
 
+    @classmethod
+    def on_rows(cls, frame: Frame, target: np.ndarray, folds: np.ndarray, controls: np.ndarray | None,
+                rows: np.ndarray, seed: int) -> "_FitData":
+        """The fit data of `rows` (positions in `frame`); computes the controls-only CV R^2 on them."""
+        sub, ys, fs = frame.take(rows), np.asarray(target, float)[rows], np.asarray(folds)[rows]
+        C = None if controls is None else _controls(controls, rows)
+        base = cv_r2([], sub, ys, fs, {}, controls=C) if C is not None else 0.0
+        return cls(sub, ys, fs, C, base, seed)
+
 
 def compact_frame(frame: Frame, vocab: Vocabulary, columns: Sequence[str], families: Sequence[str]) -> dict:
     """The part of `frame` a worker needs, as plain arrays: the values of `columns` and of `families`' members
@@ -281,28 +297,49 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
     With `progress`, every `config.progress_every` generations (counting from 1) it is called with the generation,
     the best candidate so far (`best_r2`, `best_expr`, `best_p_bind`) and `n_evaluated`, the distinct expressions
     evaluated so far.
+    With `config.rescore_top > 0`, that many of the best kept candidates are refit and scored on every search row
+    (not just the subsample), and the frontier and best come from those scores; `history` stays on the subsample.
     """
     rng = np.random.default_rng(config.seed)
     columns = list(columns) if columns is not None else list(vocab.columns)
     families = list(families) if families is not None else list(vocab.families)
 
-    rows = np.flatnonzero(np.isin(folds, SEARCH_FOLDS) & np.isfinite(target))
+    all_rows = np.flatnonzero(np.isin(folds, SEARCH_FOLDS) & np.isfinite(target))
+    rows = all_rows
     if len(rows) > config.row_subsample:
         rows = np.sort(rng.choice(rows, config.row_subsample, replace=False))
-    sub, ys, fs = frame.take(rows), np.asarray(target, float)[rows], np.asarray(folds)[rows]
-    C = None if controls is None else _controls(controls, rows)
     # Every fit runs with one BLAS thread, here and in workers, so the arithmetic does not depend on n_jobs or on
     # OMP_NUM_THREADS (multithreaded reductions round differently, which can reorder near-ties).
     with threadpool_limits(1):
-        base = cv_r2([], sub, ys, fs, {}, controls=C) if C is not None else 0.0
-        data = _FitData(sub, ys, fs, C, base, config.seed)
+        data = _FitData.on_rows(frame, target, folds, controls, rows, config.seed)
         with _fit_pool(config.n_jobs, data, vocab, columns, families) as pool:
-            return _evolve(data, pool, rng, vocab, gate, config, columns, families, progress)
+            res, kept = _evolve(data, pool, rng, vocab, gate, config, columns, families, progress)
+        if config.rescore_top == 0:
+            return res
+        full = _FitData.on_rows(frame, target, folds, controls, all_rows, config.seed)
+        return _rescore(res, kept, full, vocab, config, columns, families)
+
+
+def _rescore(res: SearchResult, kept: list[Candidate], full: _FitData, vocab: Vocabulary, config: GAConfig,
+             columns: list[str], families: list[str]) -> SearchResult:
+    """Refit the best `config.rescore_top` of `kept` (by subsample score) on `full`, every search row, and rebuild
+    the frontier and best from those scores (same genomes, expressions and p_bind; history and n_evaluated kept)."""
+    top = sorted(kept, key=lambda c: -c.r2_cv)[: config.rescore_top]  # stable: ties stay in the cache's order
+    if not top:  # nothing kept, nothing to rescore
+        return res
+    trees = [genome_to_expr(c.genome, vocab) for c in top]
+    with _fit_pool(config.n_jobs, full, vocab, columns, families) as pool:
+        fits = [full.fit(e) for e in trees] if pool is None else list(pool.map(_fit_in_worker, trees))
+    rescored = [replace(c, r2_cv=score, params=params) for c, (params, score) in zip(top, fits)]
+    frontier = pareto([c for c in rescored if np.isfinite(c.r2_cv)])  # as without rescoring: finite scores only
+    return SearchResult(frontier, max(rescored, key=lambda c: c.r2_cv), res.history, n_evaluated=res.n_evaluated)
 
 
 def _evolve(data: _FitData, pool: ProcessPoolExecutor | None, rng: np.random.Generator, vocab: Vocabulary,
             gate: BindabilityGate, config: GAConfig, columns: list[str], families: list[str],
-            progress: Progress | None = None) -> SearchResult:
+            progress: Progress | None = None) -> tuple[SearchResult, list[Candidate]]:
+    """The GA on `data`'s rows. Returns its result and every kept candidate with a finite score, one per distinct
+    expression (the frontier's input)."""
     cache: dict[str, Candidate | _Pending] = {}
     pending: list[_Pending] = []  # this batch's distinct new kept expressions, in first-seen order
 
@@ -382,7 +419,7 @@ def _evolve(data: _FitData, pool: ProcessPoolExecutor | None, rng: np.random.Gen
                       "best_p_bind": float(best.p_bind), "n_evaluated": len(cache)})
 
     kept_all = [c for c in cache.values() if c.p_bind >= KEEP and np.isfinite(c.r2_cv)]
-    return SearchResult(pareto(kept_all), best, history, n_evaluated=len(cache))
+    return SearchResult(pareto(kept_all), best, history, n_evaluated=len(cache)), kept_all
 
 
 def run_search_restarts(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocabulary,

@@ -32,9 +32,11 @@ from .vocab import Vocabulary
 class InductionConfig:
     rounds: int = 10
     restarts: int = 3
-    # The adopted 500 x 3 search budget per round (docs/replication/decisions.md).
+    # The adopted 500 x 3 search budget per round; each restart's 200 best kept candidates are rescored on every
+    # fold 1-4 row before the frontier (docs/replication/decisions.md).
     ga: GAConfig = field(default_factory=lambda: GAConfig(pop_size=60, n_generations=500, elite=20,
-                                                          n_immigrants=8, row_subsample=8000, n_jobs=8))
+                                                          n_immigrants=8, row_subsample=8000, n_jobs=8,
+                                                          rescore_top=200))
     select_tol: float = 0.001
     min_gain: float = 0.001
     frontier_max: int = 20
