@@ -1,6 +1,7 @@
 #!/bin/bash
 #SBATCH -p tdesilva,normal
-#SBATCH -t 00:20:00
+#SBATCH -t 24:00:00
+# -t: Fig 14's greedy paths (2 x 55 joint refits for ten theories) estimated ~7 h (5-13 h) on 305k rows; Fig 11 is 1 min.
 #SBATCH -c 2
 #SBATCH --mem 4G
 #SBATCH --mail-type END,FAIL
