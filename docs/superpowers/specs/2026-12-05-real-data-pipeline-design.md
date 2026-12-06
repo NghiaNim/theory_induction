@@ -448,3 +448,12 @@ lines in an hour; the search printed nothing until a round ended; labeling only 
   rounds' summed LLM spend; for `known.json`, `mhat_report.json`, `gate_report.json` and `scores.json`, their
   headline numbers; for a labels JSONL named by the job's `--out` argument, counts by source and label.
 - **`scripts/sherlock peek [RUN]`** runs it on Sherlock for a run (default: the newest), one remote call.
+
+## Attaching an existing m̂ to a rebuilt panel
+
+`scripts/attach_mhat.py --panel P --mhat-from Q --out F`: the search target m̂ only needs refitting when its inputs
+change materially; a rebuilt panel with better Ê (stage 2b) but the same rows can reuse an earlier m̂. Reads the keys
+(`ticker`, `pends`, `stmt`) and `mhat` from Q, and all of P; requires that P and Q hold the same rows with the same
+keys (any order; matched on the keys; duplicate keys are an error), writes P with Q's `mhat` (replacing any `mhat` in
+P) to F, and prints how many rows have a finite m̂. Exits non-zero, writing nothing, if any key of P is missing in Q
+or the row counts differ.
