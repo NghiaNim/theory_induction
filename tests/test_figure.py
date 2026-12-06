@@ -6,8 +6,9 @@ import pytest
 from scipy.stats import norm
 
 from theory_induction.expr import parse
-from theory_induction.figure import paired_bootstrap, score_theories, write_figure11
-from theory_induction.fit import eval_r2, firm_bootstrap, r2
+from theory_induction.figure import (gap_closed, greedy_path, marginal_r2s, mhat_r2, pairwise_correlations,
+                                     paired_bootstrap, score_theories, union_theory, write_figure11)
+from theory_induction.fit import SEARCH_FOLDS, cv_r2, eval_r2, fit_inner, firm_bootstrap, r2
 from theory_induction.frame import Frame
 from theory_induction.paper_theories import ALL_FIVE, KNOWN, PUBLISHED, PUBLISHED_FOLD5
 from theory_induction.synth import PlantedSpec, make_synthetic_panel
@@ -78,3 +79,101 @@ def test_figure11_writes_sorted_bars_and_the_combined_line(tmp_path, scores):
     assert all(len(b["ci"]) == 2 for b in bars)
     assert spec["five_known_combined"] == pytest.approx(scores["five known theories"].r2)
     assert path.with_suffix(".png").stat().st_size > 1000
+
+
+# ------------------------------------------------- Figures 12-14 (section 5.1, Table A17)
+
+BAD = "sticky unless bad news"
+BAD_INIT = PUBLISHED_FOLD5["sticky_unless_bad_news"]["params"]
+KNOWN_T = {k: {"group": "known", "exprs": v} for k, v in KNOWN.items()}
+INDUCED_T = {BAD: {"group": "induced", "exprs": [PUBLISHED["sticky_unless_bad_news"]], "init": BAD_INIT},
+             "hd sticky": {"group": "induced", "exprs": [PUBLISHED["hd_sticky"]],
+                           "init": PUBLISHED_FOLD5["hd_sticky"]["params"]}}
+
+
+def fold5(exprs, init, world, vocab):
+    df, frame, y, folds, firms = world
+    return eval_r2([parse(e, vocab) for e in exprs], frame, y, folds, init=init)
+
+
+def test_union_theory_concatenates_expressions_once_and_renames_constants_per_expression():
+    u = union_theory([KNOWN_T["diagnostic"], KNOWN_T["fire"], INDUCED_T[BAD]])
+    assert u["group"] == "combined"
+    assert u["exprs"] == ["theory_fire_q_b0qtr", "theory_diagnostic_q_b0qtr", PUBLISHED["sticky_unless_bad_news"]]
+    assert u["init"] == {f"e2:{k}": v for k, v in BAD_INIT.items()}  # fit.joint_params naming
+    single = union_theory([INDUCED_T[BAD]], group="induced")
+    assert single["exprs"] == [PUBLISHED["sticky_unless_bad_news"]] and single["init"] == BAD_INIT
+
+
+def test_marginal_r2_of_induced_over_the_five_known_and_of_each_known_over_the_other_four(world, vocab):
+    """Fig 12 notes: ours = R^2(five known + theory) - R^2(five known); known = R^2(all five) - R^2(other four);
+    fit on folds 1-4, R^2 on fold 5, CI from a paired firm bootstrap of fold 5."""
+    df, frame, y, folds, firms = world
+    res = {m.name: m for m in marginal_r2s(KNOWN_T, INDUCED_T, frame, y, folds, firms, vocab, n_draws=N_DRAWS)}
+    assert set(res) == set(KNOWN_T) | set(INDUCED_T)
+    five = fold5(ALL_FIVE, None, world, vocab).r2
+    with_bad = fold5(ALL_FIVE + INDUCED_T[BAD]["exprs"], {f"e5:{k}": v for k, v in BAD_INIT.items()}, world, vocab)
+    m = res[BAD]
+    assert m.group == "induced" and m.diff == pytest.approx(with_bad.r2 - five, abs=1e-10)
+    assert m.ci[0] > 0  # the planted mechanism adds over the five known
+    others = [e for e in ALL_FIVE if e != "theory_sticky_q_b0qtr"]
+    assert res["sticky"].group == "known"
+    assert res["sticky"].diff == pytest.approx(five - fold5(others, None, world, vocab).r2, abs=1e-10)
+    assert abs(res["fire"].diff) < 1e-10  # rational is nested by diagnostic (Fig 12 notes)
+    assert all(m.ci[0] <= m.diff <= m.ci[1] for m in res.values())
+
+
+def _set_fit(exprs, init, world, vocab):
+    df, frame, y, folds, firms = world
+    es = [parse(e, vocab) for e in exprs]
+    rows = np.flatnonzero(np.isin(folds, SEARCH_FOLDS))
+    fit = fit_inner(es, frame, y, rows, mode="final", init=init)
+    return fit, cv_r2(es, frame, y, folds, fit.params)
+
+
+def test_greedy_alone_picks_by_pooled_out_of_fold_r2_and_scores_on_fold_5(world, vocab):
+    """Table A17 'Alone': each step adds the theory with the highest pooled out-of-fold R^2 within folds 1-4,
+    constants refit jointly on folds 1-4; the cumulative R^2 is on fold 5."""
+    df, frame, y, folds, firms = world
+    cands = {"sticky": KNOWN_T["sticky"], "adaptive": KNOWN_T["adaptive"], **INDUCED_T}
+    path = greedy_path([], cands, frame, y, folds, vocab, criterion="cv")
+    assert sorted(p.name for p in path) == sorted(cands)
+    first = max(cands, key=lambda n: _set_fit(cands[n]["exprs"], cands[n].get("init"), world, vocab)[1])
+    assert path[0].name == first == BAD  # the planted mechanism
+    for i in (0, len(path) - 1):
+        u = union_theory([cands[p.name] for p in path[: i + 1]])
+        assert path[i].r2 == pytest.approx(fold5(u["exprs"], u["init"], world, vocab).r2, abs=1e-9)
+
+
+def test_greedy_on_known_picks_by_in_sample_r2_with_the_five_known(world, vocab):
+    """Table A17 'On known': chosen by in-sample R^2 on folds 1-4 of [the theories so far + the five known]."""
+    df, frame, y, folds, firms = world
+    base = [{"group": "combined", "exprs": ALL_FIVE}]
+    path = greedy_path(base, INDUCED_T, frame, y, folds, vocab, criterion="in_sample")
+    def in_sample(n):
+        u = union_theory(base + [INDUCED_T[n]])
+        return _set_fit(u["exprs"], u["init"], world, vocab)[0].r2
+    assert path[0].name == max(INDUCED_T, key=in_sample)
+    u = union_theory(base + [INDUCED_T[path[0].name]])
+    assert path[0].r2 == pytest.approx(fold5(u["exprs"], u["init"], world, vocab).r2, abs=1e-9)
+    with pytest.raises(ValueError):
+        greedy_path(base, INDUCED_T, frame, y, folds, vocab, criterion="fold5")
+
+
+def test_pairwise_correlations_of_fold5_predictions(scores):
+    """Fig 13: correlation of fitted predictions for every pair of theories."""
+    s, a, b = scores["sticky"], scores["adaptive"], scores[BAD]
+    pairs = pairwise_correlations([s, a, b])
+    assert [(x, y) for x, y, _ in pairs] == [("sticky", "adaptive"), ("sticky", BAD), ("adaptive", BAD)]
+    assert pairs[0][2] == pytest.approx(np.corrcoef(s.pred, a.pred)[0, 1])
+
+
+def test_gap_closed_and_mhat_r2(world):
+    """Section 5.1 / fn 29: share of the gap between the five known theories and m-hat closed; m-hat's R^2 is
+    one linear regression of the forecast revision on m-hat, fit on folds 1-4 and scored on fold 5."""
+    assert gap_closed(0.275, 0.218, 0.393) == pytest.approx((0.275 - 0.218) / (0.393 - 0.218))
+    df, frame, y, folds, firms = world
+    m = df["mhat"].to_numpy(float)
+    tr, te = np.isin(folds, SEARCH_FOLDS) & np.isfinite(m), (folds == 5) & np.isfinite(m)
+    b = np.polyfit(m[tr], y[tr], 1)
+    assert mhat_r2(m, y, folds) == pytest.approx(r2(y[te], np.polyval(b, m[te])), abs=1e-9)
