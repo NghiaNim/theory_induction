@@ -287,6 +287,17 @@ def test_py_job_runs_a_repo_script_from_the_run_snapshot(sh):
     assert "scripts/train_gate.py" in args
 
 
+def test_peek_digests_a_run_on_the_remote_side(sh):
+    assert sh.run("push").returncode == 0
+    run_dir = sh.work / "runs" / "20261205-000000-induction-AbCdEf"
+    (run_dir / "out").mkdir(parents=True)
+    (run_dir / "meta.json").write_text(json.dumps({"run_id": run_dir.name, "job": "induction", "args": []}))
+    (run_dir / "slurm-1.out").write_text("[  5s] round 1 gen 25/500 best R2 0.2000\n")
+    r = sh.run("peek", run_dir.name)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "induction" in r.stdout and "best R2 0.2000" in r.stdout
+
+
 def test_every_job_template_sets_time_and_partition():
     templates = sorted((REPO / "jobs").glob("*.sbatch"))
     assert {t.stem for t in templates} >= {"setup", "synthetic"}

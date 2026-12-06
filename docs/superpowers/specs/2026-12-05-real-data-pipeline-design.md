@@ -427,3 +427,24 @@ whose fiscal quarters are consecutive (each `pends` one quarter after the previo
 - `cov_history_length`: the ticker's rows up to and including t (our reading of the fifth column: the paper names
   four phrases for five columns).
 m̂ uses them (`mhat_feature_columns`); Ê does not (they describe analyst coverage, not fundamentals).
+
+## Observability: progress lines and `scripts/sherlock peek`
+
+Requested by the user (2026-12-05): a way to look inside running jobs. Long steps were silent (an m̂ fit logged two
+lines in an hour; the search printed nothing until a round ended; labeling only at the end).
+
+- **Search progress:** `GAConfig.progress_every` (default 25; 0 = off) and `run_search(..., progress=None)`: every
+  `progress_every` generations (counting from 1) the callback gets `{"generation", "best_r2", "best_expr",
+  "best_p_bind", "n_evaluated"}`; `run_search_restarts(..., progress=None)` passes it on with `"seed"` added.
+  `run_induction(..., progress=None)` passes it to the search with `"round"` added; `scripts/run_induction.py` prints
+  one timestamped line per report.
+- **Labeling progress:** `labels.progress_line(done, total, calls, spent_usd, sources, errors) -> str` (e.g.
+  `"50/920 fills, 230 calls, $1.85, examples: sampled 49, bound_back 28, single_slot 1, errors 0"`);
+  `scripts/label_fills.py` prints it every `--progress-every` fills (default 25).
+- **`scripts/peek.py RUN_DIR`** (stdlib only, runs on Sherlock's host Python 3.6): a one-screen digest: the job and
+  its arguments (`meta.json`); the last 8 log lines (module-system noise dropped); for induction output, one line per
+  `round_<r>.json` (selected theory's description, expression and marginal R², or "nothing selected"), and for a
+  `search_<r>.json` without its round file, the search's best expression and R̂² ("projection pending"), with the
+  rounds' summed LLM spend; for `known.json`, `mhat_report.json`, `gate_report.json` and `scores.json`, their
+  headline numbers; for a labels JSONL named by the job's `--out` argument, counts by source and label.
+- **`scripts/sherlock peek [RUN]`** runs it on Sherlock for a run (default: the newest), one remote call.
