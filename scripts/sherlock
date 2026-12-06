@@ -12,6 +12,8 @@
 #   scripts/sherlock calibrate                    refit the sizing model from finished runs (meta.json + one sacct)
 #   scripts/sherlock status                       one squeue --me and one sacct of recent jobs
 #   scripts/sherlock log [RUN]                    last 20 lines of each *.out in a run dir (default: newest run)
+#   scripts/sherlock peek [RUN]                   one-screen digest of a run (scripts/peek.py; default: newest run):
+#                                                 job and args, log tail, rounds so far, report numbers, label counts
 #   scripts/sherlock fetch [RUN]                  a run dir minus code/ and files > 100 MB -> results/sherlock/RUN/
 #   scripts/sherlock secrets                      the allow-listed keys of .env (OPEN_ROUTER_KEY; never its passwords)
 #                                                 -> the secrets file on Sherlock (mode 600), over stdin
@@ -354,6 +356,16 @@ done
 [ "$n" -gt 0 ] || echo "no *.out files yet: the job has not started (scripts/sherlock status)"'
 }
 
+# The digest runs on Sherlock with the host's python3 (3.6; scripts/peek.py needs only the standard library), from
+# the pushed project.
+cmd_peek() {
+  # shellcheck disable=SC2016
+  remote "$(pick_run "${1:-}"); project=$(q "$project")"'
+[ -f "$project/scripts/peek.py" ] ||
+  { echo "sherlock: no $project/scripts/peek.py: run scripts/sherlock push" >&2; exit 1; }
+python3 "$project/scripts/peek.py" "$run"'
+}
+
 cmd_fetch() {
   local listing r line
   # shellcheck disable=SC2016
@@ -420,7 +432,7 @@ cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
   push|status|secrets|calibrate) [ $# -eq 0 ] || { echo "sherlock: $cmd takes no arguments" >&2; exit 2; } ;;
-  log|fetch) [ $# -le 1 ] || { echo "sherlock: $cmd takes at most one RUN" >&2; exit 2; } ;;
+  log|peek|fetch) [ $# -le 1 ] || { echo "sherlock: $cmd takes at most one RUN" >&2; exit 2; } ;;
   submit|setup)
     if [ "$cmd" = setup ]; then parse_submit "$@" setup; else parse_submit "$@"; fi
     if [ -n "$free" ] && [ -z "$auto" ]; then
@@ -441,6 +453,7 @@ case "$cmd" in
        push) cmd_push ;;
        submit|setup) cmd_submit ;;
        log) cmd_log "${1:-}" ;;
+       peek) cmd_peek "${1:-}" ;;
        fetch) cmd_fetch "${1:-}" ;;
        secrets) cmd_secrets ;;
        calibrate) cmd_calibrate ;;

@@ -175,6 +175,18 @@ def label_genome(genome: Genome, client: Completer, prompts: Prompts, vocab: Voc
     return out
 
 
+SOURCES = ("sampled", "bound_back", "single_slot")  # LabeledExample.source, in the order progress lines show them
+
+
+def progress_line(done: int, total: int, calls: int, spent_usd: float, sources: Mapping[str, int],
+                  errors: int) -> str:
+    """One labeling progress line, e.g. "50/920 fills, 230 calls, $1.85, examples: sampled 49, bound_back 28,
+    single_slot 1, errors 0" (example counts in `SOURCES` order, any other source after them)."""
+    names = [s for s in SOURCES if s in sources] + sorted(s for s in sources if s not in SOURCES)
+    examples = ", ".join(f"{s} {sources[s]}" for s in names) or "none"
+    return f"{done}/{total} fills, {calls} calls, ${spent_usd:.2f}, examples: {examples}, errors {errors}"
+
+
 # ------------------------------------------------------------- JSON
 
 

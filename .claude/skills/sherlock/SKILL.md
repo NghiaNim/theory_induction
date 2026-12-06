@@ -1,7 +1,7 @@
 ---
 name: sherlock
 description: Run this project's jobs on Stanford's Sherlock cluster with scripts/sherlock - push code, build the env, submit runs (setup, synthetic, ...), check status, read logs, fetch results, copy the API key. Use whenever work is too big for the laptop (8 GB), touches the WRDS data, or makes LLM calls at scale.
-argument-hint: "push | setup | submit [--auto [--free N]] [SBATCH_OPTS] JOB [ARGS] | plan [SBATCH_OPTS] JOB [ARGS] | calibrate | status | log [RUN] | fetch [RUN] | secrets"
+argument-hint: "push | setup | submit [--auto [--free N]] [SBATCH_OPTS] JOB [ARGS] | plan [SBATCH_OPTS] JOB [ARGS] | calibrate | status | log [RUN] | peek [RUN] | fetch [RUN] | secrets"
 allowed-tools: Bash(scripts/sherlock *)
 ---
 
@@ -23,6 +23,7 @@ no purge workarounds; never share or store the user's credentials.
 | `calibrate` | refit `jobs/sizing.json` from finished runs (every `meta.json` + one `sacct`); review the report, commit the file |
 | `status` | one `squeue --me` and one `sacct` of recent jobs |
 | `log [RUN]` | last 20 lines of each `slurm-*.out` of a run (default: newest) |
+| `peek [RUN]` | one-screen digest of a run: job and args, log tail, induction rounds (selection, marginal R², spend), report headline numbers, label counts (default: newest) |
 | `fetch [RUN]` | copy a run (minus `code/` and files > 100 MB) to `results/sherlock/RUN/` |
 | `secrets` | copy `.env` to `~/.config/theory_induction/env` on Sherlock (mode 600, over stdin) |
 

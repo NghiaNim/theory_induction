@@ -9,12 +9,15 @@ Parallel evaluation (`GAConfig.n_jobs > 1`) changes speed, never results. Only t
 one batch at a time: the initial population, each generation's local-search neighbours, and its children plus
 immigrants. Everything else stays in this process in the serial order: every RNG draw, the gate, the feasibility
 retries (they depend on p_bind, never on a fit) and the cache, whose keys keep their serial insertion order.
+
+Progress (`GAConfig.progress_every`, a `progress` callback) is reported from this process and reads the search's
+state without changing it.
 """
 from __future__ import annotations
 
 import multiprocessing
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -34,6 +37,10 @@ from .vocab import Vocabulary
 LAG_RE = re.compile(r"^(.*_b)(\d+)(qtr|yr|mo)$")
 KEEP = 0.5
 
+# Called with {"generation", "best_r2", "best_expr", "best_p_bind", "n_evaluated"} (plus "seed" from
+# run_search_restarts, "round" from induction.run_induction).
+Progress = Callable[[dict], None]
+
 
 @dataclass(frozen=True)
 class GAConfig:
@@ -52,10 +59,14 @@ class GAConfig:
     # ~50 generations instead of the paper's ~500.
     local_search_top: int = 1
     local_search_max: int = 60
+    # Generations between progress reports to `run_search(progress=...)`; 0 = none. Results do not depend on it.
+    progress_every: int = 25
 
     def __post_init__(self):
         if self.n_jobs < 1:
             raise ValueError(f"n_jobs must be at least 1, got {self.n_jobs}")
+        if self.progress_every < 0:
+            raise ValueError(f"progress_every must be 0 (off) or more, got {self.progress_every}")
 
 
 @dataclass(frozen=True)
@@ -260,12 +271,16 @@ class _Pending:
 
 def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocabulary, gate: BindabilityGate,
                config: GAConfig = GAConfig(), columns: Sequence[str] | None = None,
-               families: Sequence[str] | None = None, controls: np.ndarray | None = None) -> SearchResult:
+               families: Sequence[str] | None = None, controls: np.ndarray | None = None,
+               progress: Progress | None = None) -> SearchResult:
     """Search for the genome with the best CV R^2 against `target`.
 
     With `controls` (n x q prediction columns of theories already found), every candidate is scored on the joint
     model and `Candidate.r2_cv` is its marginal CV R^2 over the controls (paper section 4.7).
     With `config.n_jobs > 1`, candidate fits run in that many worker processes; the result is the same.
+    With `progress`, every `config.progress_every` generations (counting from 1) it is called with the generation,
+    the best candidate so far (`best_r2`, `best_expr`, `best_p_bind`) and `n_evaluated`, the distinct expressions
+    evaluated so far.
     """
     rng = np.random.default_rng(config.seed)
     columns = list(columns) if columns is not None else list(vocab.columns)
@@ -282,11 +297,12 @@ def run_search(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocab
         base = cv_r2([], sub, ys, fs, {}, controls=C) if C is not None else 0.0
         data = _FitData(sub, ys, fs, C, base, config.seed)
         with _fit_pool(config.n_jobs, data, vocab, columns, families) as pool:
-            return _evolve(data, pool, rng, vocab, gate, config, columns, families)
+            return _evolve(data, pool, rng, vocab, gate, config, columns, families, progress)
 
 
 def _evolve(data: _FitData, pool: ProcessPoolExecutor | None, rng: np.random.Generator, vocab: Vocabulary,
-            gate: BindabilityGate, config: GAConfig, columns: list[str], families: list[str]) -> SearchResult:
+            gate: BindabilityGate, config: GAConfig, columns: list[str], families: list[str],
+            progress: Progress | None = None) -> SearchResult:
     cache: dict[str, Candidate | _Pending] = {}
     pending: list[_Pending] = []  # this batch's distinct new kept expressions, in first-seen order
 
@@ -336,7 +352,7 @@ def _evolve(data: _FitData, pool: ProcessPoolExecutor | None, rng: np.random.Gen
     history: list[float] = []
     best = max(pop, key=lambda c: c.r2_cv)
     polished: set[str] = set()
-    for _ in range(config.n_generations):
+    for gen in range(1, config.n_generations + 1):
         kept = ranked(pop)
         found = []
         for top in [c for c in kept if c.expr not in polished][: config.local_search_top]:
@@ -361,6 +377,9 @@ def _evolve(data: _FitData, pool: ProcessPoolExecutor | None, rng: np.random.Gen
         if gen_best.r2_cv > best.r2_cv:
             best = gen_best
         history.append(best.r2_cv)
+        if progress is not None and config.progress_every > 0 and gen % config.progress_every == 0:
+            progress({"generation": gen, "best_r2": float(best.r2_cv), "best_expr": best.expr,
+                      "best_p_bind": float(best.p_bind), "n_evaluated": len(cache)})
 
     kept_all = [c for c in cache.values() if c.p_bind >= KEEP and np.isfinite(c.r2_cv)]
     return SearchResult(pareto(kept_all), best, history, n_evaluated=len(cache))
@@ -368,9 +387,14 @@ def _evolve(data: _FitData, pool: ProcessPoolExecutor | None, rng: np.random.Gen
 
 def run_search_restarts(frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocabulary,
                         gate: BindabilityGate, config: GAConfig, seeds: Sequence[int],
-                        **kwargs) -> SearchResult:
-    """Rerun the search under several seeds and combine (paper fn 26): best overall, Pareto of the union."""
-    runs = [run_search(frame, target, folds, vocab, gate, replace(config, seed=s), **kwargs) for s in seeds]
+                        progress: Progress | None = None, **kwargs) -> SearchResult:
+    """Rerun the search under several seeds and combine (paper fn 26): best overall, Pareto of the union.
+    `progress` gets each search's reports with its `"seed"` added."""
+    def tagged(s: int) -> Progress | None:
+        return None if progress is None else lambda p: progress({**p, "seed": s})
+
+    runs = [run_search(frame, target, folds, vocab, gate, replace(config, seed=s), progress=tagged(s), **kwargs)
+            for s in seeds]
     best = max((r.best for r in runs), key=lambda c: c.r2_cv)
     history = [max(h) for h in zip(*(r.history for r in runs))]
     frontier = pareto({c.expr: c for r in runs for c in r.frontier}.values())

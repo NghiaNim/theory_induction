@@ -23,7 +23,7 @@ from .expr import Bin, Call, Expr, Neg, Node, Num, Param, parse, render
 from .fit import SEARCH_FOLDS, _controls, _ols, cv_r2, design, fit_inner
 from .frame import Frame
 from .gate import BindabilityGate
-from .search import Candidate, GAConfig, SearchResult, run_search_restarts
+from .search import Candidate, GAConfig, Progress, SearchResult, run_search_restarts
 from .spines import AggFill, Genome
 from .vocab import Vocabulary
 
@@ -149,13 +149,15 @@ def select(pairs: Sequence[ProjectedPair], tol: float) -> ProjectedPair | None:
 
 def run_induction(cfg: InductionConfig, frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocabulary,
                   gate: BindabilityGate, client: Completer, prompts: Prompts, out_dir: str | Path,
-                  columns: Sequence[str] | None = None, families: Sequence[str] | None = None) -> list[Theory]:
+                  columns: Sequence[str] | None = None, families: Sequence[str] | None = None,
+                  progress: Progress | None = None) -> list[Theory]:
     """Rounds of search, projection and selection, each maximizing marginal R^2 over the theories already found.
 
     Stops when a round selects nothing or its selection gains less than `cfg.min_gain`. Writes
     `out_dir/round_<r>.json` (frontier, projected pairs, selection) and `out_dir/theories.json` (the format
     `scripts/figure11.py --theories` reads) after each round, and `search_<r>.json` as soon as a search ends.
     Existing round and search files are loaded instead of rerun.
+    `progress` gets the searches' progress reports (`search.run_search_restarts`) with the `"round"` added.
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -165,8 +167,9 @@ def run_induction(cfg: InductionConfig, frame: Frame, target: np.ndarray, folds:
         if path.exists():
             record = json.loads(path.read_text())
         else:
+            tagged = None if progress is None else lambda p, r=r: progress({**p, "round": r})
             record = _round(r, cfg, frame, target, folds, vocab, gate, client, prompts, out, found, columns,
-                            families)
+                            families, tagged)
             _write_json(path, record)
         sel = record["selection"]
         if sel is None or sel["r2_marginal"] < cfg.min_gain:
@@ -180,7 +183,7 @@ def run_induction(cfg: InductionConfig, frame: Frame, target: np.ndarray, folds:
 
 def _round(r: int, cfg: InductionConfig, frame: Frame, target: np.ndarray, folds: np.ndarray, vocab: Vocabulary,
            gate: BindabilityGate, client: Completer, prompts: Prompts, out: Path, found: list[Theory],
-           columns: Sequence[str] | None, families: Sequence[str] | None) -> dict:
+           columns: Sequence[str] | None, families: Sequence[str] | None, progress: Progress | None = None) -> dict:
     # Earlier theories enter as fixed controls: their expressions at their constants, on all rows (4.7).
     controls = (np.column_stack([design([parse(t.expr, vocab)], frame, t.params)[:, 0] for t in found])
                 if found else None)
@@ -189,8 +192,8 @@ def _round(r: int, cfg: InductionConfig, frame: Frame, target: np.ndarray, folds
         search = json.loads(search_path.read_text())
     else:
         seeds = [cfg.seed + 100 * r + k for k in range(cfg.restarts)]
-        res = run_search_restarts(frame, target, folds, vocab, gate, cfg.ga, seeds, columns=columns,
-                                  families=families, controls=controls)
+        res = run_search_restarts(frame, target, folds, vocab, gate, cfg.ga, seeds, progress=progress,
+                                  columns=columns, families=families, controls=controls)
         search = _search_json(res, seeds)
         _write_json(search_path, search)
     frontier = [_candidate(c) for c in search["frontier"]]

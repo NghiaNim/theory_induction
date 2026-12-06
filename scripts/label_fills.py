@@ -7,6 +7,7 @@ m-hat on a fold 1-4 row subsample (search mode, as the search does; missing inpu
 the coefficient on f from the OLS of m-hat on [1, f]. Each fill's examples are appended to --out (JSONL) as it
 finishes; a rerun skips the fills already there, and the LLM disk cache (llm_cache/ beside --out) makes repeated
 calls free. At --budget the run stops cleanly: fills in flight are dropped and redone (from the cache) next time.
+Every --progress-every labeled fills it prints a progress line (fills, calls, spend, examples by source, errors).
 The admitted columns go to <out>.vocab.json, which scripts/train_gate.py reads.
 
 Example (the key comes from $OPEN_ROUTER_KEY or the repo's .env; it is never printed):
@@ -31,7 +32,7 @@ from threadpoolctl import threadpool_limits
 from theory_induction.binding import load_prompts
 from theory_induction.fit import SCORE_FOLD, SEARCH_FOLDS, fit_inner
 from theory_induction.frame import Frame
-from theory_induction.labels import LabeledExample, genome_to_json, label_genome, sample_genomes
+from theory_induction.labels import LabeledExample, genome_to_json, label_genome, progress_line, sample_genomes
 from theory_induction.llm import BudgetExceeded, LLMClient, LLMConfig, load_api_key
 from theory_induction.search import GAConfig
 from theory_induction.spines import render_genome
@@ -107,6 +108,7 @@ def main(argv: list[str] | None = None, transport=None) -> dict:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--model", default=LLMConfig.model, help="OpenRouter model id")
     ap.add_argument("--rows", type=int, default=GAConfig.row_subsample, help="fold 1-4 rows for the constant fit")
+    ap.add_argument("--progress-every", type=int, default=25, help="labeled fills between progress lines (0: none)")
     args = ap.parse_args(argv)
 
     t0 = time.time()
@@ -128,7 +130,7 @@ def main(argv: list[str] | None = None, transport=None) -> dict:
             seen.add(key)
             todo.append(g)
     print(f"{len(vocab.columns)} admitted columns, {len(vocab.families)} families; constants fit on {n_fit} rows; "
-          f"{len(todo)} fills to label ({len(done)} already in {args.out}), {args.threads} threads")
+          f"{len(todo)} fills to label ({len(done)} already in {args.out}), {args.threads} threads", flush=True)
 
     stop = threading.Event()
 
@@ -158,6 +160,9 @@ def main(argv: list[str] | None = None, transport=None) -> dict:
                 sources[e.source] += 1
             fh.flush()
             labeled += 1
+            if args.progress_every > 0 and labeled % args.progress_every == 0:
+                line = progress_line(labeled, len(todo), client.calls, client.spent_usd, sources, errors)
+                print(f"[{time.time() - t0:5.0f}s] {line}", flush=True)
 
     summary = {"labeled": labeled, "remaining": len(todo) - labeled, "examples": dict(sources), "errors": errors,
                "budget_reached": budget_hit, "calls": client.calls, "cache_hits": client.cache_hits,

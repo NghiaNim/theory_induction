@@ -16,7 +16,7 @@ scripts/eval slow                         # search recovery + multi-round experi
 scripts/eval tests/test_fit.py::test_x    # just these evals; any pytest args. `fast ARGS` / `slow ARGS` narrow a suite
 uv run python scripts/run_synthetic_experiment.py --rounds 2 --generations 30 --restarts 2
 scripts/sherlock submit synthetic --generations 30         # Sherlock: push, snapshot, sbatch; returns at once, job runs headless
-scripts/sherlock status | log [RUN] | fetch [RUN]          # one squeue+sacct / tail a run's output / copy a run back
+scripts/sherlock status | log [RUN] | peek [RUN] | fetch [RUN]  # one squeue+sacct / log tail / one-screen digest (rounds, R², spend) / copy back
 scripts/sherlock push | setup | secrets                    # code to Sherlock / image + .venv + fast suite in a job / .env (600)
 scripts/sherlock plan synthetic --vocab full ARGS          # cores, time, memory from jobs/sizing.json (offline, no submit)
 scripts/sherlock submit --auto [--free N] synthetic ARGS   # submit with that plan; your -c/-t/--mem win; meta.json "sizing"
