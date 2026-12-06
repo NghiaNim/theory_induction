@@ -292,3 +292,14 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   frontier and best come from those scores. This closes the known gap above (elites not re-scored) and puts the
   restarts' different subsamples on one scale. Cost if wrong: about 600 extra full-row fits per round, measured on
   the next run.
+- **Figures 12–14 (built 2026-12-05, commit bb9c419; definitions from the Fig 12–14 notes and Table A17).**
+  - **Fig 12 marginal R²:** induced = R²(five known + theory) − R²(five known); known = R²(all five) − R²(union of
+    the other four's terms). A term set identical to the five known is scored once, so FIRE's marginal is exactly 0
+    (nested by diagnostic).
+  - **Fig 14 greedy order:** "alone" picks by pooled out-of-fold R² within folds 1–4; "on known" picks by in-sample
+    R² on folds 1–4. The paper uses the two different criteria; we copy them.
+  - **Constants:** each step refits the union's inner constants jointly from each theory's own starting values, not
+    from the previous step's fit. This keeps every step equal to `eval_r2` of that union.
+  - **Runtime:** estimated, not measured: ~1–2 h on real data for 5 induced theories, ~7–13 h for the paper's ten.
+    `jobs/figure11.sbatch` now has a 24 h limit.
+  - **Tests:** the greedy-path and end-to-end script tests run in the slow suite (fast suite budget 2 min).
