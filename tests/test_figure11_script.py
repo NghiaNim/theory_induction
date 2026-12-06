@@ -9,6 +9,8 @@ from theory_induction.paper_theories import PUBLISHED, PUBLISHED_FOLD5
 from theory_induction.synth import PlantedSpec, make_synthetic_panel
 
 REPO = Path(__file__).resolve().parents[1]
+# Fig 14's greedy joint refits take ~15 s even on this small panel: slow suite (fast suite budget 2 min).
+pytestmark = pytest.mark.slow
 
 
 def load_script():

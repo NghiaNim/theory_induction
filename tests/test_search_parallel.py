@@ -72,8 +72,8 @@ def test_parallel_rescore_matches_serial(planted, vocab):
     """GAConfig.rescore_top: the full-row rescoring of the top candidates gives the same frontier in workers."""
     df, _ = planted
     controls = df[["theory_sticky_q_b0qtr"]].to_numpy(float)
-    assert_same(search(planted, vocab, 1, controls=controls, restarts=(0, 1), rescore_top=8),
-                search(planted, vocab, 3, controls=controls, restarts=(0, 1), rescore_top=8))
+    assert_same(search(planted, vocab, 1, controls=controls, rescore_top=8),
+                search(planted, vocab, 3, controls=controls, rescore_top=8))
 
 
 def test_parallel_search_leaves_no_worker_processes(planted, vocab):

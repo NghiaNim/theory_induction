@@ -131,6 +131,7 @@ def _set_fit(exprs, init, world, vocab):
     return fit, cv_r2(es, frame, y, folds, fit.params)
 
 
+@pytest.mark.slow  # joint refits: ~10 s each, over the fast suite's 2-minute budget
 def test_greedy_alone_picks_by_pooled_out_of_fold_r2_and_scores_on_fold_5(world, vocab):
     """Table A17 'Alone': each step adds the theory with the highest pooled out-of-fold R^2 within folds 1-4,
     constants refit jointly on folds 1-4; the cumulative R^2 is on fold 5."""
@@ -145,6 +146,7 @@ def test_greedy_alone_picks_by_pooled_out_of_fold_r2_and_scores_on_fold_5(world,
         assert path[i].r2 == pytest.approx(fold5(u["exprs"], u["init"], world, vocab).r2, abs=1e-9)
 
 
+@pytest.mark.slow  # joint refits: ~10 s each, over the fast suite's 2-minute budget
 def test_greedy_on_known_picks_by_in_sample_r2_with_the_five_known(world, vocab):
     """Table A17 'On known': chosen by in-sample R^2 on folds 1-4 of [the theories so far + the five known]."""
     df, frame, y, folds, firms = world
