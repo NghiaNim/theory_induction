@@ -34,7 +34,8 @@ Judgment calls made while building workstream 1, each with what it costs if wron
   `WALK__fe_q` (Table A16 note); rational-update volatility member count k vs k+1 (Tables A14 vs A6) undocumented.
 - Damped spines: c1 not identified separately from the outer β; report β·c1 and c2/c1 for comparison with Table A16
   and for the LLM proposer.
-- Search scores on an 8k–20k row subsample; elites are not re-scored on all search rows before choosing the best.
+- Search scores on an 8k–20k row subsample; elites are not re-scored on all search rows before choosing the best
+  (closing: `GAConfig.rescore_top`, ruling of 2026-12-05 below).
 - `UnitsGate` treats returns as distinct from unitless (Fig A4 calls them unitless).
 - `GAConfig.max_unary` is ignored (the module constant 2 is used).
 - float32 storage of whole-cent values can flip inclusive thresholds exactly at the cut.
@@ -268,3 +269,26 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   run `20261205-153700-mhat-3qPRHS` with the gate from run `20261205-153643-py-ZF7Fpu` (1,318 labels; held-out AUC
   0.887, accuracy 0.803 vs the paper's 0.959/0.867). After the credit top-up, the final run is the same command with
   `--rounds 10 --budget 15`, then `figure11 --theories $WORK/derived/induction/theories.json` on the same panel.
+- **Final run, result (2026-12-05).** Induction run `20261205-200016-induction-LHSPxO` (job 54865343, 2:13, 8.0 GB of
+  32G, $1.47 over 171 LLM calls) kept 5 theories and stopped at round 6 (marginal R² −0.0001 < 0.001). Our Figure 11
+  (run `20261205-200021-figure11-02J9dS`, fold 5, 62,100 rows, 1,882 firms): five known combined 0.183; sticky 0.168;
+  R1 = `theory_sticky_q_b0qtr` itself (0.168, the paired test is trivially 0); R3 bounded error persistence 0.083,
+  R2 worst-recent-return drawdown 0.083, R4 revision momentum 0.066, R5 annual consensus excess 0.018. R2–R5 are
+  close relatives of the paper's worst recent return, saturating error correction, rolling-target momentum and
+  stale forecast level.
+- **Why R1 is plain sticky (diagnosed 2026-12-05, run `20261205-223321-figure11-6cd1wd`).** Two causes. (1) Round 1's
+  search frontier scored 0.35–0.39 on its 8,000-row subsample, but the same forms refit on all fold 1–4 rows give
+  ~0.27, the same as plain sticky (0.274). The subsample winners of 268k candidates are overstated, so the frontier
+  sent to the proposer was mostly noise around sticky. (2) The real headroom over sticky is small on our data. On
+  fold 5 vs ΔF, every gated sticky form we tried is within 0.006 of sticky (0.168):
+  - the best, a dead-zone self-gated sticky, scores 0.174 (+0.006, CI [−0.003, 0.016], p = 0.26);
+  - the paper's own sticky-unless-bad-news, refit, scores 0.172 (+0.004; paper +0.016);
+  - the small check's stale-ŷ-gated sticky scores 0.169.
+
+  The small check's +0.08 gain over sticky on m̂ came from the older, weaker Ê (sticky alone 0.229 on m̂ then, 0.274
+  now).
+- **Ruling: rescore the search's top candidates on all rows (`GAConfig.rescore_top`, adopted 200 per restart).** After
+  each search, the 200 best kept candidates by subsample score are refit and scored on every fold 1–4 row, and the
+  frontier and best come from those scores. This closes the known gap above (elites not re-scored) and puts the
+  restarts' different subsamples on one scale. Cost if wrong: about 600 extra full-row fits per round, measured on
+  the next run.
