@@ -30,10 +30,10 @@ def planted(vocab):
     return df, Frame(df, vocab)
 
 
-def search(planted, vocab, n_jobs, controls=None, restarts=None):
+def search(planted, vocab, n_jobs, controls=None, restarts=None, **cfg_kw):
     df, frame = planted
     args = (frame, df["mhat"].to_numpy(), df["fold"].to_numpy(), vocab, UnitsGate())
-    cfg = replace(CFG, n_jobs=n_jobs)
+    cfg = replace(CFG, n_jobs=n_jobs, **cfg_kw)
     kw = dict(columns=RESTRICTED_COLUMNS, families=RESTRICTED_FAMILIES, controls=controls)
     if restarts:
         return run_search_restarts(*args, cfg, seeds=restarts, **kw)
@@ -66,6 +66,14 @@ def test_parallel_search_with_controls_matches_serial(planted, vocab):
 
 def test_parallel_restarts_match_serial(planted, vocab):
     assert_same(search(planted, vocab, 1, restarts=(0, 1)), search(planted, vocab, 3, restarts=(0, 1)))
+
+
+def test_parallel_rescore_matches_serial(planted, vocab):
+    """GAConfig.rescore_top: the full-row rescoring of the top candidates gives the same frontier in workers."""
+    df, _ = planted
+    controls = df[["theory_sticky_q_b0qtr"]].to_numpy(float)
+    assert_same(search(planted, vocab, 1, controls=controls, restarts=(0, 1), rescore_top=8),
+                search(planted, vocab, 3, controls=controls, restarts=(0, 1), rescore_top=8))
 
 
 def test_parallel_search_leaves_no_worker_processes(planted, vocab):

@@ -134,3 +134,9 @@ def test_run_induction_stops_when_nothing_binds(world, vocab, tmp_path):
     found = run_induction(cfg, frame, y, folds, vocab, UnitsGate(), EchoLLM(empty=True), PROMPTS, tmp_path,
                           columns=RESTRICTED_COLUMNS, families=RESTRICTED_FAMILIES)
     assert found == [] and (tmp_path / "round_1.json").exists() and not (tmp_path / "round_2.json").exists()
+
+
+def test_induction_rescores_the_search_frontier_on_all_rows():
+    """The adopted search rescores each restart's 200 best kept candidates on every fold 1-4 row before the frontier
+    goes to the proposer (docs/replication/decisions.md, final run 2026-12-05)."""
+    assert InductionConfig().ga.rescore_top == 200

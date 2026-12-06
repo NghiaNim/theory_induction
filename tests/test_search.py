@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 
 from theory_induction.experiment import RESTRICTED_COLUMNS, RESTRICTED_FAMILIES
-from theory_induction.fit import SEARCH_FOLDS, r2
+from theory_induction.expr import parse
+from theory_induction.fit import SEARCH_FOLDS, _controls, cv_r2, fit_inner, r2
 from theory_induction.frame import Frame
 from theory_induction.gate import UnitsGate
 from dataclasses import replace
@@ -183,3 +184,37 @@ def test_neighbors_capped_per_slot():
     nb = neighbors(g, COLUMNS, FAMILIES, max_per_slot=5, rng=np.random.default_rng(0))
     assert len(nb) == 10
     assert len(neighbors(g, COLUMNS, FAMILIES)) == 2 * (len(COLUMNS) - 1)
+
+
+@pytest.mark.parametrize("with_controls", [False, True])
+def test_rescore_scores_the_frontier_on_every_search_row(planted, vocab, with_controls):
+    """GAConfig.rescore_top: the top kept candidates by subsample score are refit and scored on every fold 1-4 row
+    with a finite target, and the frontier and best come from those scores. Subsample scores overstate the winners
+    of a large search (final run, round 1: frontier 0.35-0.39 on 8k rows, 0.27 refit on all rows), and restarts draw
+    different subsamples, so their scores are not comparable until rescored (docs/replication/decisions.md)."""
+    df, frame = planted
+    y, folds = df["mhat"].to_numpy(), df["fold"].to_numpy()
+    controls = df[["theory_sticky_q_b0qtr"]].to_numpy(float) if with_controls else None
+    cfg = small_config(pop_size=20, n_generations=3, elite=8, n_immigrants=4, local_search_top=0,
+                       row_subsample=3000, rescore_top=12)
+    res = run_search(frame, y, folds, vocab, UnitsGate(), cfg, columns=TINY_COLUMNS, families=TINY_FAMILIES,
+                     controls=controls)
+    rows = np.flatnonzero(np.isin(folds, SEARCH_FOLDS) & np.isfinite(y))
+    assert len(rows) > cfg.row_subsample
+    sub, ys, fs = frame.take(rows), y[rows], folds[rows]
+    C = None if controls is None else _controls(controls, rows)
+    base = cv_r2([], sub, ys, fs, {}, controls=C) if C is not None else 0.0
+    assert 0 < len(res.frontier) <= cfg.rescore_top
+    for c in res.frontier:
+        e = parse(c.expr, vocab)
+        fit = fit_inner([e], sub, ys, np.arange(len(ys)), mode="search", seed=cfg.seed, controls=C)
+        full = cv_r2([e], sub, ys, fs, fit.params, controls=C, X=fit.extras["X"]) - base
+        assert c.r2_cv == pytest.approx(full, abs=1e-9), c.expr
+    assert res.best.expr == res.frontier[0].expr
+    assert res.best.r2_cv == max(c.r2_cv for c in res.frontier)
+
+
+def test_rescore_off_by_default():
+    assert GAConfig().rescore_top == 0
+    with pytest.raises(ValueError):
+        GAConfig(rescore_top=-1)
