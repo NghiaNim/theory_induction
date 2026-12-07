@@ -120,6 +120,29 @@ def test_a_split_puts_every_value_on_the_rows_basis(panel):
     assert close(pre["ret_t_b1mo"], ret("BBB", "2017-05"))  # returns carry no share basis
 
 
+@pytest.mark.parametrize("how", ["nan", "absent"])
+def test_a_missing_crsp_factor_month_carries_the_permnos_factor(how):
+    """A month without a usable CRSP factor (NaN, or no msf row) is not a split: it takes the PERMNO's previous known
+    factor (else the next), not 1. Counting it as 1 multiplied values by spurious factors on real data (FIRE sd 89.5
+    on rows with a basis change vs 0.23 elsewhere; docs/replication/decisions.md)."""
+    raw = make_raw()
+    msf = raw["crsp.msf"]
+    hole = (msf["permno"] == 10002) & (msf["date"] == "2017-06-30")
+    assert hole.sum() == 1
+    if how == "nan":
+        msf.loc[hole, ["cfacshr", "cfacpr"]] = np.nan
+    else:
+        msf = msf[~hole].reset_index(drop=True)
+    raw["crsp.msf"] = msf
+    p = build_panel(raw, NO_WINSOR)
+    post = row(p, "BBB", "2017Q2")  # statement Sep 2017; previous statement Jun 2017 (the hole, pre-split)
+    assert close(post["F_prev"], cons_q("BBB", "2017-06", "2017Q3"))
+    assert close(post["dF"], 0.003)
+    pre = row(p, "BBB", "2017Q1")  # statement Jun 2017: the carried pre-split factor 2
+    assert pre["cfacshr"] == 2.0
+    assert close(pre["F_t"], 2 * cons_q("BBB", "2017-06", "2017Q2"))
+
+
 # ------------------------------------------------------------- rolling quarter clock
 
 

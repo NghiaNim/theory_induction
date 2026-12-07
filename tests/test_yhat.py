@@ -107,6 +107,21 @@ def test_theory_terms_convert_the_share_basis(hand):
                       0.5 * (yhat.loc[prev, "yhat_h1"] - panel.loc[prev, "F_prev"]))
 
 
+@pytest.mark.parametrize("cfac", [[0.01, np.nan, 0.01, 0.01], [np.nan, 0.01, 0.01, 0.01], [0.01, 0.01, 0.01, -1.0]])
+def test_a_missing_share_factor_carries_the_tickers_nearest_factor(cfac):
+    """A missing or non-positive cfacshr is not a split: it takes the ticker's previous known factor (else the next),
+    so lagged Ê and the theory terms are not multiplied by a spurious factor (real run: FIRE sd 89.5 on such rows)."""
+    rng = np.random.default_rng(1)
+    panel = ticker_rows("W", quarters("2015Q1", 4), cfac, 1, rng)
+    yhat = pd.DataFrame({f"yhat_h{j}": rng.normal(j, 0.5, len(panel)) for j in (1, 2, 3)}, index=panel.index)
+    out = theory_columns(panel, yhat, cg_winsor=None)
+    lags = yhat_columns(panel, yhat)
+    for i in (1, 2, 3):
+        r, prev = panel.index[i], panel.index[i - 1]
+        assert np.isclose(out.loc[r, "theory_fire_q_b0qtr"], yhat.loc[r, "yhat_h1"] - yhat.loc[prev, "yhat_h2"])
+        assert np.isclose(lags.loc[r, "yhat_q_h1_b1qtr"], yhat.loc[prev, "yhat_h1"])
+
+
 def test_theory_columns_do_not_depend_on_row_order(hand):
     panel, yhat = hand
     order = np.random.default_rng(3).permutation(len(panel))
