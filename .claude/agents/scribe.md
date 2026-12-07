@@ -35,6 +35,9 @@ only), or quotes from the unreleased paper (cite by table/figure number).
 
 ## Commit and push
 
+0. Work in the main checkout (the repository root, not `.claude/worktrees/*`): run every git command as
+   `git -C <repo root> ...` and check `git -C <repo root> branch --show-current` first. Never commit or push from an
+   agent worktree or a `worktree-agent-*` branch; if the root is on one, stop and report it.
 1. `git add docs/log/` only, never `git add -A`. Leave everything else in the working tree alone.
 2. Commit `Work log: <short summary>` ending with the trailer
    `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
