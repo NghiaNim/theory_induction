@@ -6,8 +6,9 @@ import pytest
 from scipy.stats import norm
 
 from theory_induction.expr import parse
-from theory_induction.figure import (gap_closed, greedy_path, marginal_r2s, mhat_r2, pairwise_correlations,
-                                     paired_bootstrap, score_theories, union_theory, write_figure11)
+from theory_induction.figure import (figure11_figure, gap_closed, greedy_path, marginal_r2s, mhat_r2,
+                                     pairwise_correlations, paired_bootstrap, score_theories, union_theory,
+                                     write_figure11)
 from theory_induction.fit import SEARCH_FOLDS, cv_r2, eval_r2, fit_inner, firm_bootstrap, r2
 from theory_induction.frame import Frame
 from theory_induction.paper_theories import ALL_FIVE, KNOWN, PUBLISHED, PUBLISHED_FOLD5
@@ -179,3 +180,69 @@ def test_gap_closed_and_mhat_r2(world):
     tr, te = np.isin(folds, SEARCH_FOLDS) & np.isfinite(m), (folds == 5) & np.isfinite(m)
     b = np.polyfit(m[tr], y[tr], 1)
     assert mhat_r2(m, y, folds) == pytest.approx(r2(y[te], np.polyval(b, m[te])), abs=1e-9)
+
+
+# ------------------------------------------------- Figure 11 layout (paper Fig 11, p. 22; horizontal bars on request)
+
+KNOWN_BARS = [("fire", 0.006), ("diagnostic", 0.009), ("constant gain", 0.017), ("adaptive", 0.072), ("sticky", 0.168)]
+LONG_BARS = ([{"name": n, "group": "known", "r2": r, "ci": [r - 0.01, r + 0.01]} for n, r in KNOWN_BARS]
+             + [{"name": f"R{i} adaptive error correction net of stale disagreement gated by forecast level",
+                 "group": "induced", "r2": 0.0151 * i, "ci": [0.0151 * i - 0.01, 0.0151 * i + 0.01]}
+                for i in range(1, 11)])
+BEST = max(LONG_BARS, key=lambda b: b["r2"])["name"]
+
+
+def _drawn(fig):
+    fig.canvas.draw()
+    return fig.canvas.get_renderer()
+
+
+def test_figure11_is_horizontal_bars_best_on_top():
+    fig = figure11_figure(LONG_BARS, combined=0.183)
+    ax = fig.axes[0]
+    rects = list(ax.patches)
+    assert len(rects) == len(LONG_BARS)
+    assert sorted(r.get_width() for r in rects) == pytest.approx(sorted(b["r2"] for b in LONG_BARS))
+    assert len({round(r.get_height(), 9) for r in rects}) == 1  # horizontal: equal heights, length = R^2
+    top = max(rects, key=lambda r: r.get_y())
+    assert top.get_width() == pytest.approx(max(b["r2"] for b in LONG_BARS))
+    labels = sorted(ax.get_yticklabels(), key=lambda t: t.get_position()[1])
+    assert [t.get_text() for t in labels] == [b["name"] for b in sorted(LONG_BARS, key=lambda b: b["r2"])]
+
+
+def test_figure11_styles_known_italic_and_induced_bold_like_the_paper():
+    ax = figure11_figure(LONG_BARS, combined=0.183).axes[0]
+    group = {b["name"]: b["group"] for b in LONG_BARS}
+    for t in ax.get_yticklabels():
+        if group[t.get_text()] == "known":
+            assert t.get_fontstyle() == "italic", t.get_text()
+        else:
+            assert t.get_fontweight() in ("bold", 700), t.get_text()
+
+
+def test_figure11_draws_and_labels_the_five_known_line():
+    ax = figure11_figure(LONG_BARS, combined=0.183).axes[0]
+    assert any(len(set(line.get_xdata())) == 1 and line.get_xdata()[0] == pytest.approx(0.183)
+               and line.get_linestyle() == "--" for line in ax.get_lines())
+    assert any("five known theories" in t.get_text() for t in ax.texts)
+
+
+@pytest.mark.parametrize("p, text", [(0.391, "p = 0.39"), (0.0004, "p < 0.001")])
+def test_figure11_annotates_the_best_induced_vs_sticky_test(p, text):
+    paired = {"theory": BEST, "vs": "sticky", "diff": 0.0058, "ci": [-0.0067, 0.019], "p": p}
+    ax = figure11_figure(LONG_BARS, combined=0.183, paired=paired).axes[0]
+    assert any(text in t.get_text() for t in ax.texts)
+
+
+def test_figure11_long_labels_fit_and_do_not_overlap():
+    fig = figure11_figure(LONG_BARS, combined=0.183)
+    r = _drawn(fig)
+    ax, frame = fig.axes[0], fig.bbox
+    boxes = sorted((t.get_window_extent(r) for t in ax.get_yticklabels()), key=lambda b: b.y0)
+    for b in boxes:
+        assert b.x0 >= frame.x0 - 1 and b.x1 <= frame.x1 + 1 and b.y0 >= frame.y0 - 1 and b.y1 <= frame.y1 + 1
+    assert all(lo.y1 <= hi.y0 + 0.5 for lo, hi in zip(boxes, boxes[1:]))
+    legend = ax.get_legend()
+    if legend is not None:  # the legend must not sit on any bar
+        lb = legend.get_window_extent(r)
+        assert not any(lb.overlaps(p.get_window_extent(r)) for p in ax.patches)
