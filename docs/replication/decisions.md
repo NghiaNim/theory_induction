@@ -303,3 +303,20 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   - **Runtime:** estimated, not measured: ~1–2 h on real data for 5 induced theories, ~7–13 h for the paper's ten.
     `jobs/figure11.sbatch` now has a 24 h limit.
   - **Tests:** the greedy-path and end-to-end script tests run in the slow suite (fast suite budget 2 min).
+- **Our Figure 11 (rescored rerun, 2026-12-06).**
+  - **Induction:** run `20261205-225439-induction-dkSI1F`, job 54876718: 6:55 wall, 28.4 GB peak, $2.09 over 230 LLM
+    calls, all 10 rounds kept. Round 1 is a new theory: the forecast moves against the excess of a large recent
+    second-year annual revision over the sticky partial adjustment (marginal R² vs m̂ 0.357, against 0.274 for plain
+    sticky).
+  - **Figure 11:** run `20261205-225444-figure11-PBZGB5`, fold 5: R1 0.174 [0.146, 0.200] vs sticky 0.168, a gain of
+    +0.006 [−0.007, 0.019], p = 0.39 (paper +0.016 [0.010, 0.022]). Other induced theories alone score 0.015–0.091.
+    The five known combined score 0.183 (paper 0.218).
+- **Figures 12–14 on the first final run and on the paper's ten (runs `20261206-002110-figure11-VYVY4l` and
+  `20261206-002113-figure11-dQ5gD6`).**
+  - **Fig 14 / T5:** induced theories alone reach 0.255 (our 5) and 0.249 (the paper's 10 on our data); paper 0.275.
+    m̂ on fold 5 is 0.320 (paper ~0.39), so the gap closed is 52% and 48% (paper 32.5%). Our gap is smaller because
+    our m̂ is weaker.
+  - **Fig 12 / T6:** induced theories with a marginal R² CI above 0: 4 of 5 (ours) and 5 of 10 (the paper's).
+  - **Fig 13 / T7:** mean pairwise correlation, induced 0.16 / 0.10 vs known 0.26 (paper 0.17 vs 0.47).
+  - **K5:** adaptive + rational 0.075 (paper 0.135); + sticky 0.179 (paper 0.212).
+  - **Runtime:** Fig 14 took 73 min for 5 theories and 5.9 h for 10 (estimate was 7 h).
