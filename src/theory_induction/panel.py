@@ -10,7 +10,9 @@ rows, year lags walk the fiscal-year report rows, the fixed-target monthly colum
 previous row's statement date, and the market columns from S_t's month. Every per-share value goes on the share basis
 of S_t's month: a value observed in month d is multiplied by f(S_t)/f(d), f = CRSP cfacshr (cfacpr for prices) of
 the row's PERMNO. A month without a usable factor (NaN, non-positive, no msf row, or outside CRSP's months) is not a
-split: it takes the PERMNO's previous known factor, else its next; a PERMNO without any, or no PERMNO, counts as 1.
+split: it takes the PERMNO's previous known factor, else its next; a PERMNO without any counts as 1. A row with no
+PERMNO link at S_t has no basis information: its own conversions use ratio 1, and its `cfacshr` column is NaN
+(unknown, not 1), so stage 2 carries the ticker's nearest known factor across it instead of reading a split.
 
 Coverage (`cov_*`, Table A1): a coverage run is a maximal sequence of a ticker's base rows whose `pends` are one
 quarter (3 calendar months) apart; per row, the length of its run so far, the quarters missing before the run, the
@@ -321,7 +323,7 @@ def build_panel(raw: dict[str, pd.DataFrame], cfg: PanelConfig = PanelConfig()) 
         "F_t": F_t, "F_prev": F_prev, "dF": F_t - F_prev, "Y_next": Y[1], "Y_next2": Y[2], "Y_next3": Y[3],
         "numest_t": _take(C.numest, own_q[1]),
         "mcap": mcap,
-        "cfacshr": fs,
+        "cfacshr": np.where(pidx >= 0, fs, np.nan),  # unknown (NaN) without a PERMNO link, not the default 1
     })
     cov = pd.DataFrame(_coverage(tc, pm, pos), columns=list(COVERAGE_COLUMNS))
     return pd.concat([keys_df[list(KEY_COLUMNS)], pd.DataFrame(out, columns=cols, copy=False), cov], axis=1)
