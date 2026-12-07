@@ -27,8 +27,9 @@ from pathlib import Path
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.ticker import MaxNLocator
+from matplotlib.transforms import Bbox
 from scipy.stats import norm
 
 from .expr import Expr, parse
@@ -104,9 +105,10 @@ def paired_bootstrap(a: TheoryScore, b: TheoryScore, y: np.ndarray, firms: np.nd
     return PairedResult(float(diff), (lo, hi), p, d)
 
 
-def write_figure11(scores: Sequence[TheoryScore], path: str | Path) -> dict:
-    """`path`.png and `path`.json: one bar per known or induced theory, ascending by R^2, with 95% CI whiskers, and
-    the "combined" score as a dashed horizontal line. Returns the JSON spec."""
+def write_figure11(scores: Sequence[TheoryScore], path: str | Path, paired: Mapping | None = None) -> dict:
+    """`path`.png and `path`.json: one bar per known or induced theory, ascending by R^2, with 95% CI whiskers, the
+    "combined" score as a dashed line and, with `paired` ({"theory", "vs", "diff", "ci", "p"}), the paired test
+    bracketed (`figure11_figure`). Returns the JSON spec."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     bars = sorted((s for s in scores if s.group != "combined"), key=lambda s: s.r2)
@@ -114,26 +116,124 @@ def write_figure11(scores: Sequence[TheoryScore], path: str | Path) -> dict:
     spec = {"bars": [{"name": s.name, "group": s.group, "r2": s.r2, "ci": list(s.ci), "params": s.params}
                      for s in bars],
             "five_known_combined": combined.r2 if combined else None}
+    if paired is not None:
+        spec["paired"] = dict(paired)
     path.with_suffix(".json").write_text(json.dumps(spec, indent=2, default=float))
+    figure11_figure(spec["bars"], spec["five_known_combined"], paired).savefig(path.with_suffix(".png"), dpi=200)
+    return spec
 
-    fig = Figure(figsize=(max(6.0, 0.55 * len(bars) + 2.0), 4.8), layout="constrained")
+
+FIG11_LEGEND = {"known": "known theories", "induced": "our theories"}
+FIG11_INK = "#333333"  # annotation text and the bracket
+FIG11_WHISKER = "#7a7a7a"
+FIG11_ROW_IN = 0.34  # inches per bar
+FIG11_PLOT_IN = 4.4  # width of the plot area
+FIG11_MAX_IN = 12.0
+
+
+def p_text(p: float) -> str:
+    """A p-value as Fig 11 prints it: two significant digits, "p < 0.001" below that."""
+    if p < 0.001:
+        return "p < 0.001"
+    return "p = " + np.format_float_positional(p, precision=2, unique=False, fractional=False, trim="k")
+
+
+def figure11_figure(bars: Sequence[Mapping], combined: float | None = None, paired: Mapping | None = None) -> Figure:
+    """Fig 11 (p. 22) as horizontal bars; builds the figure and saves nothing.
+
+    `bars`: {"name", "group" ("known"/"induced"), "r2", "ci"} as in figure11.json, drawn best on top with 95% CI
+    whiskers; known names italic, induced names bold, as in the paper. `combined`: the five known theories in one
+    regression, a labeled dashed line. `paired`: {"theory", "vs", "p", ...}, a bracket between the two bars labeled
+    with the p-value. The width fits the longest name (up to FIG11_MAX_IN) and the height grows with the bars."""
+    rows = sorted(bars, key=lambda b: b["r2"])  # bottom to top
+    n = len(rows)
+    pos = np.arange(n)
+    r2s = np.array([b["r2"] for b in rows], dtype=float)
+    lo = np.array([b["ci"][0] for b in rows], dtype=float)
+    hi = np.array([b["ci"][1] for b in rows], dtype=float)
+    height = max(2.0, FIG11_ROW_IN * n + 1.3)  # 1.3 in for the axis, its label and the five-known label
+    pad = (max(n, (height - 1.3) / FIG11_ROW_IN) - n) / 2  # few bars keep their thickness in a taller plot
+    fig = Figure(figsize=(8.0, height), layout="constrained")
     FigureCanvasAgg(fig)
     ax = fig.add_subplot()
-    x = np.arange(len(bars))
-    ax.bar(x, [s.r2 for s in bars], width=0.7, color=[COLORS[s.group] for s in bars], zorder=2)
-    ax.vlines(x, [s.ci[0] for s in bars], [s.ci[1] for s in bars], color="#7a7a7a", linewidth=1.4, zorder=3)
-    handles = [Patch(color=COLORS[g], label=g) for g in ("known", "induced") if any(s.group == g for s in bars)]
-    if combined:
-        ax.axhline(combined.r2, color="#555555", linestyle="--", linewidth=1.2, zorder=1)
-        handles.append(Line2D([], [], color="#555555", linestyle="--", label=f"{combined.name} (combined)"))
-    ax.set_xticks(x, [s.name for s in bars], rotation=45, ha="right")
-    ax.set_ylabel(YLABEL)
-    ax.axhline(0, color="#999999", linewidth=0.8, zorder=1)
-    ax.grid(axis="y", color="#e5e5e5", linewidth=0.8, zorder=0)
+
+    ax.barh(pos, r2s, height=0.62, color=[COLORS[b["group"]] for b in rows], zorder=2)
+    ax.hlines(pos, lo, hi, color=FIG11_WHISKER, linewidth=0.9, zorder=3)
+    cap = 0.13
+    ax.vlines(np.r_[lo, hi], np.r_[pos, pos] - cap, np.r_[pos, pos] + cap, color=FIG11_WHISKER, linewidth=0.9,
+              zorder=3)
+    ax.set_yticks(pos, [b["name"] for b in rows], fontsize=8.5)
+    for t, b in zip(ax.get_yticklabels(), rows):
+        if b["group"] == "known":
+            t.set_fontstyle("italic")
+        else:
+            t.set_fontweight("bold")
+    ax.tick_params(axis="y", length=0, pad=5)
+    ax.tick_params(axis="x", labelsize=8.5)
+    ax.set_ylim(-0.6 - pad, n - 0.4 + pad)
+
+    left = min(0.0, lo.min(initial=0.0), r2s.min(initial=0.0))
+    right = max(hi.max(initial=0.0), r2s.max(initial=0.0), combined if combined is not None else 0.0)
+    span = (right - left) or 1.0
+    if left < 0:
+        left -= 0.03 * span
+        ax.axvline(0, color="#999999", linewidth=0.8, zorder=1)
+    if combined is not None:
+        ax.axvline(combined, color="#555555", linestyle="--", linewidth=1.1, zorder=1)
+        ax.annotate("five known theories", (combined, 1.0), xycoords=("data", "axes fraction"), xytext=(0, 3),
+                    textcoords="offset points", ha="center", va="bottom", fontsize=8.5, color=FIG11_INK,
+                    annotation_clip=False)
+    index = {b["name"]: i for i, b in enumerate(rows)}
+    if paired is not None and paired["theory"] in index and paired["vs"] in index:
+        i, j = sorted((index[paired["theory"]], index[paired["vs"]]))
+        x = hi[i:j + 1].max() + 0.03 * span  # clear of every whisker the bracket spans
+        tick = 0.015 * span
+        if i < j:  # a theory against itself gets the label alone
+            ax.plot([x - tick, x, x, x - tick], [i, i, j, j], color=FIG11_INK, linewidth=0.9, zorder=3,
+                    solid_joinstyle="miter")
+        ax.annotate(p_text(paired["p"]), (x, (i + j) / 2), xytext=(4, 0), textcoords="offset points", ha="left",
+                    va="center", fontsize=8.5, color=FIG11_INK, annotation_clip=False)
+        right = max(right, x)
+    ax.set_xlim(left, right + 0.03 * span)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10]))
+    ax.set_xlabel(YLABEL)
+    ax.grid(axis="x", color="#e5e5e5", linewidth=0.8, zorder=0)
+    ax.set_axisbelow(True)
     ax.spines[["top", "right"]].set_visible(False)
-    ax.legend(handles=handles, loc="upper left", facecolor="white", edgecolor="none", framealpha=1.0)
-    fig.savefig(path.with_suffix(".png"), dpi=200)
-    return spec
+
+    renderer = fig.canvas.get_renderer()  # widen the canvas to the longest name; the plot keeps its width
+    label_in = max((t.get_window_extent(renderer).width for t in ax.get_yticklabels()), default=0.0) / fig.dpi
+    extra = 0.8 if paired is not None else 0.4  # the p-value can sit right of the axes
+    fig.set_size_inches(min(FIG11_MAX_IN, label_in + FIG11_PLOT_IN + extra + 0.4), fig.get_figheight())
+
+    groups = {b["group"] for b in rows}
+    handles = [Patch(color=COLORS[g], label=label) for g, label in FIG11_LEGEND.items() if g in groups]
+    if handles:
+        _place_figure11_legend(fig, ax, handles, pos, np.minimum(lo, r2s), np.maximum(hi, r2s), combined)
+    return fig
+
+
+def _place_figure11_legend(fig: Figure, ax, handles: list, pos: np.ndarray, lo: np.ndarray, hi: np.ndarray,
+                           combined: float | None) -> None:
+    """The legend in the first empty corner of the plot: just left of the five-known line, then the lower right;
+    below the plot when neither lies inside the plot clear of every bar, whisker, line and annotation."""
+    kw = {"fontsize": 8.5, "facecolor": "white", "edgecolor": "none", "framealpha": 1.0, "handlelength": 1.2}
+    spots = ([{"loc": "lower right", "bbox_to_anchor": (combined, 0.0), "bbox_transform": ax.get_xaxis_transform()}]
+             if combined is not None else []) + [{"loc": "lower right"}]
+    for spot in spots:
+        legend = ax.legend(handles=handles, **spot, **kw)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        box, plot = legend.get_window_extent(renderer), ax.bbox
+        busy = [Bbox(ax.transData.transform([(min(a, 0.0), p - 0.31), (b, p + 0.31)])) for p, a, b in zip(pos, lo, hi)]
+        busy += [line.get_window_extent(renderer) for line in ax.get_lines()]
+        busy += [t.get_window_extent(renderer) for t in ax.texts]
+        inside = box.x0 >= plot.x0 and box.x1 <= plot.x1 and box.y0 >= plot.y0 and box.y1 <= plot.y1
+        if inside and not any(box.overlaps(b) for b in busy):
+            return
+        legend.remove()
+    fig.legend(handles=handles, loc="outside lower center", ncol=len(handles), frameon=False, fontsize=8.5,
+               handlelength=1.2)
 
 
 # ------------------------------------------------------------ Figures 12-14

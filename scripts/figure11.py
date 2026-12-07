@@ -8,10 +8,13 @@ induced theory vs sticky, and targets.check verdicts where a fold-5 target exist
 (figure12/13/14.png/json: marginal R^2 over the known theories, pairwise correlations of predictions, cumulative R^2
 paths and the share of the known-to-m-hat gap closed, which needs an `mhat` column) and rewrites scores.json with
 the T5-T7 and K5 verdicts. The greedy paths of Fig 14 refit n(n+1)/2 joint models each: the slow part.
+--redraw DIR re-renders only DIR/figure11.png from DIR/figure11.json (and the paired test in DIR/scores.json), with
+no panel: for finished runs after a change to the figure's look.
 
 Example:
     .venv/bin/python scripts/figure11.py --panel PANEL.parquet --out results/figures --published
     .venv/bin/python scripts/figure11.py --panel PANEL.parquet --out results/figures --theories induced.json
+    .venv/bin/python scripts/figure11.py --redraw results/figures
 """
 from __future__ import annotations
 
@@ -25,9 +28,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from theory_induction.expr import parse
-from theory_induction.figure import (PairedResult, TheoryScore, cumulative_path, gap_closed, greedy_path,
-                                     marginal_r2s, mhat_r2, paired_bootstrap, pairwise_correlations, score_theories,
-                                     write_figure11, write_figure12, write_figure13, write_figure14)
+from theory_induction.figure import (PairedResult, TheoryScore, cumulative_path, figure11_figure, gap_closed,
+                                     greedy_path, marginal_r2s, mhat_r2, paired_bootstrap, pairwise_correlations,
+                                     score_theories, write_figure11, write_figure12, write_figure13, write_figure14)
 from theory_induction.fit import SCORE_FOLD, SEARCH_FOLDS, joint_params
 from theory_induction.frame import Frame
 from theory_induction.paper_theories import ALL_FIVE, KNOWN, PUBLISHED, PUBLISHED_FOLD5
@@ -126,15 +129,24 @@ def score_json(s: TheoryScore) -> dict:
 
 def main(argv: list[str] | None = None) -> dict:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--panel", type=Path, required=True, help="completed panel parquet (stage 2 output)")
-    ap.add_argument("--out", type=Path, required=True)
-    which = ap.add_mutually_exclusive_group(required=True)
+    ap.add_argument("--panel", type=Path, help="completed panel parquet (stage 2 output); required unless --redraw")
+    ap.add_argument("--out", type=Path, help="required unless --redraw")
+    which = ap.add_mutually_exclusive_group()  # one of them is required unless --redraw
     which.add_argument("--published", action="store_true", help="the paper's ten induced theories (stage 3)")
     which.add_argument("--theories", type=Path, help="JSON list of induced theories (stage 7)")
+    ap.add_argument("--redraw", type=Path, metavar="DIR",
+                    help="only re-render DIR/figure11.png from DIR/figure11.json (+ DIR/scores.json); no panel")
     ap.add_argument("--firm-column", default="ticker", help="firm identifier for the bootstrap")
     ap.add_argument("--n-draws", type=int, default=200)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args(argv)
+    if args.redraw is not None:
+        return redraw(args.redraw)
+    missing = [flag for flag, v in (("--panel", args.panel), ("--out", args.out)) if v is None]
+    if not (args.published or args.theories):
+        missing.append("one of --published/--theories")
+    if missing:
+        ap.error(f"required without --redraw: {', '.join(missing)}")
 
     theories = known_theories()
     induced = published_theories() if args.published else induced_theories(args.theories)
@@ -159,7 +171,7 @@ def main(argv: list[str] | None = None) -> dict:
         targets[GAIN_TARGET] = verdict(GAIN_TARGET, gain.diff)
 
     args.out.mkdir(parents=True, exist_ok=True)
-    write_figure11(scores, args.out / "figure11")
+    write_figure11(scores, args.out / "figure11", paired=paired["best_induced_vs_sticky"])
     te = sticky.test_rows
     seconds = {"figure11": round(time.time() - t0, 1)}
     report = {"panel": str(args.panel), "firm_column": args.firm_column, "n_rows": frame.n, "n_fold5": len(te),
@@ -191,6 +203,19 @@ def main(argv: list[str] | None = None) -> dict:
 
 def write_report(out: Path, report: dict) -> None:
     (out / "scores.json").write_text(json.dumps(report, indent=2, default=float))
+
+
+def redraw(out: Path) -> dict:
+    """Rewrite only `out`/figure11.png from `out`/figure11.json, with the best-induced-vs-sticky test from
+    `out`/scores.json when that file has one (else the one figure11.json keeps). Returns the figure11.json spec."""
+    spec = json.loads((out / "figure11.json").read_text())
+    paired = spec.get("paired")
+    if (out / "scores.json").exists():
+        paired = json.loads((out / "scores.json").read_text()).get("paired", {}).get("best_induced_vs_sticky", paired)
+    figure11_figure(spec["bars"], spec.get("five_known_combined"), paired).savefig(out / "figure11.png", dpi=200)
+    print(f"redrew {out / 'figure11.png'} ({len(spec['bars'])} bars"
+          + (f"; {paired['theory']} vs {paired['vs']}, p = {paired['p']:.3g}" if paired else "") + ")")
+    return spec
 
 
 def figures_12_to_14(args: argparse.Namespace, known: dict[str, dict], induced: dict[str, dict], combined: dict,
