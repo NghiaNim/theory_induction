@@ -9,7 +9,8 @@ One base row per (IBES ticker, announced quarter with a statement date S_t), ord
 rows, year lags walk the fiscal-year report rows, the fixed-target monthly columns count calendar months back from the
 previous row's statement date, and the market columns from S_t's month. Every per-share value goes on the share basis
 of S_t's month: a value observed in month d is multiplied by f(S_t)/f(d), f = CRSP cfacshr (cfacpr for prices) of
-the row's PERMNO, a missing factor counting as 1.
+the row's PERMNO. A month without a usable factor (NaN, non-positive, no msf row, or outside CRSP's months) is not a
+split: it takes the PERMNO's previous known factor, else its next; a PERMNO without any, or no PERMNO, counts as 1.
 
 Coverage (`cov_*`, Table A1): a coverage run is a maximal sequence of a ticker's base rows whose `pends` are one
 quarter (3 calendar months) apart; per row, the length of its run so far, the quarters missing before the run, the
@@ -170,11 +171,11 @@ def build_panel(raw: dict[str, pd.DataFrame], cfg: PanelConfig = PanelConfig()) 
     X = _Crsp(raw["crsp.msf"], perms)
     pidx = np.searchsorted(perms, permno)
     pidx = np.where(permno >= 0, pidx, -1)
-    fs, fp = X.cell(X.cfs, pidx, M), X.cell(X.cfp, pidx, M)
+    fs, fp = X.factor(X.cfs, pidx, M), X.factor(X.cfp, pidx, M)
 
     def eps(v: np.ndarray, m: np.ndarray) -> np.ndarray:
         """Per-share values observed in month m, on the row's share basis."""
-        return v * (fs / X.cell(X.cfs, pidx, m))
+        return v * (fs / X.factor(X.cfs, pidx, m))
 
     # The row's own snapshot: quarterly fpi 6-8 (h = 1..3) and annual fpi 1-2.
     own_q = {h: C.at(tc, M, 5 + h) for h in (1, 2, 3)}
@@ -287,7 +288,7 @@ def build_panel(raw: dict[str, pd.DataFrame], cfg: PanelConfig = PanelConfig()) 
     # Market: the months before S_t's month.
     for k in range(1, LAGS_MO + 1):
         put(f"ret_t_b{k}mo", X.cell(X.ret, pidx, M - k))
-        put(f"prc_t_b{k}mo", X.cell(X.prc, pidx, M - k) * (fp / X.cell(X.cfp, pidx, M - k)))
+        put(f"prc_t_b{k}mo", X.cell(X.prc, pidx, M - k) * (fp / X.factor(X.cfp, pidx, M - k)))
 
     in_window = (stmt >= _day_of(cfg.start)) & (stmt <= _day_of(cfg.end))
     in_panel = in_window & (permno >= 0) & common & np.isfinite(F_t) & np.isfinite(Y[1])
@@ -468,7 +469,8 @@ def _common_stock(permno, day, names: pd.DataFrame) -> np.ndarray:
 class _Crsp:
     """Monthly CRSP values as dense (PERMNO, month) arrays for the rows' PERMNOs; the extra last row and column hold
     the defaults (factor 1, value NaN) for a missing PERMNO or month. Values as stored (not winsorized); a zero price
-    is missing (CRSP's no-price code)."""
+    is missing (CRSP's no-price code). A month without a usable factor (NaN, non-positive, no msf row) is not a split:
+    it carries the PERMNO's previous known factor, else its next, and a PERMNO without any gets 1 (`_factors`)."""
 
     def __init__(self, msf: pd.DataFrame, perms: np.ndarray):
         p = _num(msf["permno"])
@@ -484,16 +486,31 @@ class _Crsp:
         self.n_months = int(m[hit].max()) - self.m0 + 1 if len(hit) else 0
         shape = (len(perms) + 1, self.n_months + 1)
         pi, mi = i[hit], m[hit] - self.m0
-        self.cfs, self.cfp = np.ones(shape), np.ones(shape)
-        for a, c in ((self.cfs, "cfacshr"), (self.cfp, "cfacpr")):
-            f = _num(msf[c])[hit]
-            a[pi, mi] = np.where(np.isfinite(f) & (f > 0), f, 1.0)
+        self.cfs, self.cfp = (self._factors(_num(msf[c])[hit], pi, mi, shape) for c in ("cfacshr", "cfacpr"))
         self.ret, self.prc, self.mcap = (np.full(shape, np.nan) for _ in range(3))
         self.ret[pi, mi], self.prc[pi, mi], self.mcap[pi, mi] = ret[hit], prc[hit], mcap[hit]
+
+    @staticmethod
+    def _factors(f: np.ndarray, pi: np.ndarray, mi: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+        """A factor grid: the finite positive factors at their cells, each PERMNO's carried along its months (the
+        previous known month's, else the next's, so months before its first record and after its last take its
+        nearest one); 1 for a PERMNO without any and in the outside row and column."""
+        a = np.full(shape, np.nan)
+        ok = np.isfinite(f) & (f > 0)
+        a[pi[ok], mi[ok]] = f[ok]
+        a[:, :-1] = _carry_along_rows(a[:, :-1])
+        a[np.isnan(a)] = 1.0
+        return a
 
     def cell(self, a: np.ndarray, pidx: np.ndarray, m: np.ndarray) -> np.ndarray:
         mi = m - self.m0
         return a[pidx, np.where((m >= 0) & (mi >= 0) & (mi < self.n_months), mi, -1)]
+
+    def factor(self, a: np.ndarray, pidx: np.ndarray, m: np.ndarray) -> np.ndarray:
+        """A factor grid (`cfs`, `cfp`) in month m. A month before or after the grid takes the PERMNO's first or last
+        grid month (its nearest known factor, as inside the grid); a missing month (-1) or PERMNO counts as 1."""
+        mi = np.clip(m - self.m0, 0, max(self.n_months - 1, 0))
+        return a[pidx, np.where(m >= 0, mi, -1)]
 
 
 def _coverage(tc: np.ndarray, pm: np.ndarray, pos: np.ndarray) -> dict[str, np.ndarray]:
@@ -596,6 +613,17 @@ def _quintile(x: np.ndarray) -> np.ndarray:
 
 def _rows_index(tc, pm) -> pd.Index:
     return pd.Index(tc * _M + pm)
+
+
+def _carry_along_rows(a: np.ndarray) -> np.ndarray:
+    """Each row's NaN cells take the row's previous non-NaN value, else its next; NaN where the row has none."""
+    w = a.shape[1]
+    cols = np.arange(w, dtype=np.int32)
+    known = ~np.isnan(a)
+    prev = np.maximum.accumulate(np.where(known, cols, -1), axis=1)  # last known column at or before, -1 if none
+    nxt = np.minimum.accumulate(np.where(known, cols, w)[:, ::-1], axis=1)[:, ::-1]  # first at or after, w if none
+    j = np.where(prev >= 0, prev, nxt)
+    return np.where(j < w, np.take_along_axis(a, np.minimum(j, w - 1), axis=1), np.nan)
 
 
 def _take(a: np.ndarray, i: np.ndarray, fill=np.nan) -> np.ndarray:

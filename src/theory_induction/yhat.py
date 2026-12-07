@@ -149,9 +149,13 @@ class _Walk:
 
 
 def _cfac(panel: pd.DataFrame) -> pd.Series:
-    """The row's own share factor; missing or non-positive counts as 1."""
-    f = pd.to_numeric(panel["cfacshr"], errors="coerce").astype(float)
-    return f.where(np.isfinite(f) & (f > 0), 1.0)
+    """The row's own share factor, in the input order. A missing or non-positive one is not a split: it takes the
+    ticker's previous known factor in statement order (the `_Walk` order), else its next; a ticker with none gets 1."""
+    f = pd.to_numeric(panel["cfacshr"], errors="coerce").astype(float).to_numpy()
+    w = _Walk(panel)
+    known = pd.Series(w.sort(np.where(np.isfinite(f) & (f > 0), f, np.nan)))
+    carried = known.groupby(w.tk).ffill().groupby(w.tk).bfill().fillna(1.0).to_numpy()
+    return pd.Series(w.unsort(carried), index=panel.index)
 
 
 def _days(dates) -> np.ndarray:
