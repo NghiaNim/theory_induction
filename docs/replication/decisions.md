@@ -336,3 +336,20 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   panel; ticker × statement in `yhat`): the previous known one, else the next, else 1. A missing factor is not a
   split. Evals in commit 3ee7c30. Cost if wrong: a genuine split inside a factor gap is converted at the wrong
   month (rare).
+- **The share-factor fix did not move FIRE (2026-12-06; theories run `20261206-183952-theories-9FlsPy`, exploration
+  runs `20261206-195100-py-ElDFrE`, `20261206-195321-py-Z7coB5`).**
+  - **Scores:** FIRE fold-5 R² 0.0068 (was 0.006), sticky 0.168, all five 0.183. FIRE SD on rows with a basis change
+    fell from 89.5 to 7.25 (0.23 elsewhere).
+  - **The remaining outliers are genuine reverse splits** (penny stocks; factor ratios 22 to 570). The lagged Ê,
+    converted to the new basis, reaches −434 when the month's in-panel 1% bound for F_prev is about −1.3.
+  - **Why only these columns escape the clip.** The panel clips every value column within its statement month after
+    conversion, and Ê is trained on those clipped targets. The `yhat_q_*` and `theory_*` lag columns are converted
+    after that step and were never clipped.
+- **Ruling (2026-12-06): every `yhat_q_*` and `theory_*` column is winsorized within the statement month.**
+  - **Rule:** the panel's value-column rule (Table A2 notes): 1%/99% linear quantiles of the month's in-panel rows,
+    applied to every row of that month, after the basis conversion. It is the default of `yhat_columns` and
+    `theory_columns`.
+  - **Constant-gain** keeps its pooled 1/99 clip (§A.5) first.
+  - **Expected effect (exploration run):** FIRE fold-5 R² from 0.007 to about 0.063 (paper ~0.108).
+  - **Cost if wrong:** the paper may handle these rows another way (e.g. drop them); the clip touches about 2% of
+    each column's values.
