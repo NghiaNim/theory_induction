@@ -353,3 +353,19 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   - **Expected effect (exploration run):** FIRE fold-5 R² from 0.007 to about 0.063 (paper ~0.108).
   - **Cost if wrong:** the paper may handle these rows another way (e.g. drop them); the clip touches about 2% of
     each column's values.
+- **Ruling (2026-12-07, the user's choice): Table A1's "99 fundamentals" are built as 95.** These are ZZL's 67
+  ratios, its 26 per-share values, and CRSP ret and prc (design: `docs/superpowers/specs/2026-12-07-table-a1-fundamentals-design.md`).
+  - **Why the paper's count is unreliable:** ZZL's feature lists reach 99 only with its 4 macro series
+    (`01_Preprocess.ipynb` cells 26-27, `04_RF_variants.ipynb` cell 10), but paper fn 2 says the paper uses no macro
+    data.
+  - **Rejected alternatives:** making up the count from CRSP columns ZZL merged but never used as features
+    (`shrout`, `ME`, `prc_l1`, and `bh1m`, whose newest lag is the return over the statement month, i.e. look-ahead).
+  - **Also dropped:** the 15 firm-ratio extras (`be`, `pe_op_basic`, `pe_op_dil`, `ret_crsp`, `price`, `mktcap`,
+    `gsector`, `ffi5`..`ffi49`).
+  - **Cost if wrong:** 3-4 mostly redundant variables (102-136 monthly columns) we lack.
+- **Ruling (2026-12-07): ZZL's per-share formulas are used verbatim and are split-invariant.**
+  - **Formulas:** they are evaluated on month d's ratios and on month d's |prc| converted to the row's basis
+    (cfacpr), then clipped 1/99 within the statement month over in-panel rows.
+  - **The four 1/price formulas:** under the verbatim formulas, `ebit_p`, `evm_p`, `invcap_p` and `c_equity_p` scale
+    with 1/price. Converting the price first handles them; one price-direction factor would square the split.
+  - **Cost if wrong:** if the paper corrected ZZL's two apparently inverted formulas, 4 variables differ.
