@@ -320,3 +320,19 @@ on seeds 8–15, so one 8-seed read moves by a seed or two; 500 × 3's 8/8 has t
   - **Fig 13 / T7:** mean pairwise correlation, induced 0.16 / 0.10 vs known 0.26 (paper 0.17 vs 0.47).
   - **K5:** adaptive + rational 0.075 (paper 0.135); + sticky 0.179 (paper 0.212).
   - **Runtime:** Fig 14 took 73 min for 5 theories and 5.9 h for 10 (estimate was 7 h).
+- **Why rational expectations (FIRE) scored ~0 (diagnosed 2026-12-06; exploration runs `20261206-181453-py-mbXcru`,
+  `20261206-182026-py-2xDFdY`).**
+  - **Not the consensus input.** The Zhang–Zhu–Linnainmaa package feeds the analyst consensus into its earnings
+    forecast. The paper's Ê is "forecast-blind" (its variable list for the LLM context, Table A4 notes), so our
+    choice already matches the paper.
+  - **The cause is a share-basis bug.** A missing CRSP factor counted as 1 (`panel.py` CRSP grid; `yhat.py`
+    `_cfac`). The 1.9% of rows with a basis change between consecutive quarters had FIRE SD 89.5, against 0.23
+    elsewhere. Example: CYTX, previous factor 0.000009, current one missing, so the lagged Ê was multiplied by
+    111,111.
+  - **The lagged Ê is broken on those rows.** Ê_{r−1} correlated only 0.53 with the lagged consensus, against 0.93
+    for the current Ê.
+  - **Winsorizing FIRE alone** at 1/99 within month lifts its fold-5 R² from 0.006 to 0.063 (paper ~0.108).
+- **Ruling (2026-12-06): a missing share factor takes the entity's nearest known factor** (PERMNO × month in the
+  panel; ticker × statement in `yhat`): the previous known one, else the next, else 1. A missing factor is not a
+  split. Evals in commit 3ee7c30. Cost if wrong: a genuine split inside a factor gap is converted at the wrong
+  month (rare).
