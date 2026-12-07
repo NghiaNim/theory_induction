@@ -143,6 +143,17 @@ def test_a_missing_crsp_factor_month_carries_the_permnos_factor(how):
     assert close(pre["F_t"], 2 * cons_q("BBB", "2017-06", "2017Q2"))
 
 
+def test_an_unlinked_row_has_an_unknown_share_factor():
+    """A base row with no PERMNO link at its statement date has an unknown share factor (NaN), not 1, so stage 2
+    carries the ticker's nearest known factor across it instead of reading a split (decisions.md, 2026-12-06)."""
+    raw = make_raw()
+    links = raw["wrdsapps_link_crsp_ibes.ibcrsphist"]
+    links.loc[links["ticker"] == "BBB", "edate"] = "2017-08-31"  # BBB's Sep 2017 statement is unlinked
+    p = build_panel(raw, NO_WINSOR)
+    assert np.isnan(row(p, "BBB", "2017Q2")["cfacshr"])
+    assert row(p, "BBB", "2017Q1")["cfacshr"] == 2.0
+
+
 # ------------------------------------------------------------- rolling quarter clock
 
 
