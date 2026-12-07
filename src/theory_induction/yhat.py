@@ -20,6 +20,7 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 from threadpoolctl import threadpool_limits
 
+from .panel import _winsorize_by_month
 from .vocab import THEORY_NAMES, quarterly_vocabulary
 
 LAGS = range(13)
@@ -169,22 +170,46 @@ def _aligned(yhat: pd.DataFrame, panel: pd.DataFrame) -> np.ndarray:
     return y[[f"yhat_h{j}" for j in HORIZONS]].to_numpy(dtype=float)
 
 
-def _lag_columns(w: _Walk, cf: np.ndarray, series: dict[str, np.ndarray], index, lags=LAGS) -> pd.DataFrame:
-    """`<prefix>_b<N>qtr` = series at row t-N, converted to row t's basis; each series sorted and on its row's basis."""
-    out = {}
+def _winsorize_within_month(a: np.ndarray, panel: pd.DataFrame, lower: float, upper: float) -> None:
+    """In place: clip every column of `a` (rows in `panel`'s order) to its [lower, upper] linear quantiles over the
+    `in_panel` rows (all rows without that column) of the calendar month of `stmt`, as the panel clips its value
+    columns (`panel._winsorize_by_month`). Rows without a `stmt` are left as is."""
+    stmt = pd.to_datetime(panel["stmt"], errors="coerce").astype("datetime64[ns]").to_numpy()
+    month = stmt.astype("datetime64[M]").astype(np.int64)
+    sample = ~np.isnat(stmt)
+    if "in_panel" in panel:
+        sample &= panel["in_panel"].to_numpy(dtype=bool, na_value=False)
+    _winsorize_by_month(a, np.arange(a.shape[1]), month, sample, lower, upper)
+
+
+def _lag_columns(w: _Walk, cf: np.ndarray, series: dict[str, np.ndarray], panel: pd.DataFrame, lags=LAGS,
+                 winsor: tuple[float, float] | None = None) -> pd.DataFrame:
+    """`<prefix>_b<N>qtr` = series at row t-N, converted to row t's basis; each series sorted and on its row's basis.
+    float32; with `winsor`, then clipped within the statement month (`_winsorize_within_month`)."""
+    lags = list(lags)
+    names = [f"{prefix}_b{n}qtr" for prefix in series for n in lags]
+    out = np.empty((len(panel), len(names)), dtype=np.float32, order="F")
     ratio = {n: cf / w.lag(cf, n) for n in lags}
-    for prefix, v in series.items():
+    j = 0
+    for v in series.values():
         for n in lags:
-            out[f"{prefix}_b{n}qtr"] = w.lag(v, n) * ratio[n]
-    return pd.DataFrame({k: w.unsort(v).astype(np.float32) for k, v in out.items()}, index=index)
+            out[:, j] = w.unsort(w.lag(v, n) * ratio[n])
+            j += 1
+    if winsor is not None:
+        _winsorize_within_month(out, panel, *winsor)
+    return pd.DataFrame(out, index=panel.index, columns=names, copy=False)
 
 
-def yhat_columns(panel: pd.DataFrame, yhat: pd.DataFrame, lags=LAGS) -> pd.DataFrame:
-    """`yhat_q_h<j>_b<N>qtr` = Ê_hj of row t-N x cfacshr(t)/cfacshr(t-N). `yhat` has `yhat_h1..3` per row."""
+def yhat_columns(panel: pd.DataFrame, yhat: pd.DataFrame, winsor: tuple[float, float] | None = (0.01, 0.99),
+                 lags=LAGS) -> pd.DataFrame:
+    """`yhat_q_h<j>_b<N>qtr` = Ê_hj of row t-N x cfacshr(t)/cfacshr(t-N). `yhat` has `yhat_h1..3` per row.
+
+    After the basis conversion each column is clipped to its `winsor` quantiles over the month's `in_panel` rows,
+    within the statement month and for every row of it (the panel's value-column rule); `winsor=None` skips it."""
     w = _Walk(panel)
     E = w.sort(_aligned(yhat, panel))
     series = {f"yhat_q_h{j}": E[:, j - 1] for j in HORIZONS}
-    return _lag_columns(w, w.sort(_cfac(panel)), series, panel.index, lags)
+    return _lag_columns(w, w.sort(_cfac(panel)), series, panel, lags, winsor)
 
 
 # ---------------------------------------------------------------- theory columns (Table A3, estimated)
@@ -224,13 +249,15 @@ def constant_gain_revision(panel: pd.DataFrame, winsor: tuple[float, float] | No
     return pd.Series(w.unsort(rev), index=panel.index, name="theory_constant_gain_q_b0qtr")
 
 
-def theory_columns(panel: pd.DataFrame, yhat: pd.DataFrame,
-                   cg_winsor: tuple[float, float] | None = (0.01, 0.99), lags=LAGS) -> pd.DataFrame:
+def theory_columns(panel: pd.DataFrame, yhat: pd.DataFrame, cg_winsor: tuple[float, float] | None = (0.01, 0.99),
+                   winsor: tuple[float, float] | None = (0.01, 0.99), lags=LAGS) -> pd.DataFrame:
     """`theory_<name>_q_b<N>qtr` for the five known theories (Table A3, "Estimated"), float32.
 
     At row r, with T1 = `target_pends`(r) and Ê_{r-k}[T1] converted to r's basis:
     FIRE = Ê_r[T1] - Ê_{r-1}[T1]; sticky = Ê_r[T1] - `F_prev`; adaptive = `fe_q_b1qtr`;
-    diagnostic = FIRE - (Ê_{r-1}[T1] - Ê_{r-2}[T1]); constant_gain = `constant_gain_revision`.
+    diagnostic = FIRE - (Ê_{r-1}[T1] - Ê_{r-2}[T1]); constant_gain = `constant_gain_revision` (pooled `cg_winsor`
+    clip). After the basis conversion every column, constant-gain included, is clipped within the statement month as
+    in `yhat_columns` (`winsor`; None skips it).
     """
     w = _Walk(panel)
     cf = w.sort(_cfac(panel))
@@ -254,7 +281,7 @@ def theory_columns(panel: pd.DataFrame, yhat: pd.DataFrame,
         "constant_gain": w.sort(constant_gain_revision(panel, winsor=cg_winsor)),
     }
     series = {f"theory_{name}_q": rows[name] for name in THEORY_NAMES}
-    return _lag_columns(w, cf, series, panel.index, lags)
+    return _lag_columns(w, cf, series, panel, lags, winsor)
 
 
 def ehat_frame(panel: pd.DataFrame, features: Sequence[str], make_model: Callable[[], object],
